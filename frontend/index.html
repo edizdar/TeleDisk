@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TeleDisk</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<aside class="sidebar">
+  <div class="brand">
+    <div class="logo">TD</div>
+    <div>
+      <b>TeleDisk</b>
+      <small data-i18n="subtitle">AES-256 Şifreli Disk</small>
+    </div>
+  </div>
+  <nav id="navMenu" class="hidden">
+    <button class="nav active" data-view="surucu" data-i18n="navDrive">Sürücü</button>
+    <button class="nav" data-view="sifreleme" data-i18n="navEnc">Şifreleme (AES-256)</button>
+    <button class="nav" data-view="ayarlar" data-i18n="navSettings">Ayarlar</button>
+    <button class="nav" data-view="kayitlar" data-i18n="navLogs">Kayıtlar</button>
+  </nav>
+  <div class="lang-switch">
+    <button class="lang-btn active" data-lang="tr">TR</button>
+    <button class="lang-btn" data-lang="en">EN</button>
+  </div>
+  <div class="user-box" id="userBox"></div>
+  <footer>
+    <span>&copy; 2026 <b>Erol Dizdar</b></span><br>
+    <a href="#" id="lnkDevSite" class="dev-link">www.eroldizdar.tr</a><br>
+    <span data-i18n="footerMeta">Sıfır Telemetri · DPAPI + AES-256</span>
+  </footer>
+</aside>
+
+<main>
+  <!-- 4-Step Setup Wizard -->
+  <section id="viewWizard" class="view">
+    <h1><span class="accent">TeleDisk</span> <span data-i18n="wizTitle">Kurulum Sihirbazı</span></h1>
+    <p class="sub" data-i18n="wizSub">4 kısa adımda Telegram hesabınızı şifreli Windows sanal diskine dönüştürün.</p>
+
+    <div class="stepper">
+      <div class="step-pill active" data-step="1"><span>1</span> <em data-i18n="st1">API Anahtarı</em></div>
+      <div class="step-pill" data-step="2"><span>2</span> <em data-i18n="st2">Telegram Girişi</em></div>
+      <div class="step-pill" data-step="3"><span>3</span> <em data-i18n="st3">Şifreleme</em></div>
+      <div class="step-pill" data-step="4"><span>4</span> <em data-i18n="st4">Sürücüyü Bağla</em></div>
+    </div>
+
+    <div class="card hidden" id="wizConnecting">
+      <h2 data-i18n="connectingTitle">Telegram'a bağlanılıyor...</h2>
+      <p class="hint" data-i18n="connectingHint">Kayıtlı oturumunuz doğrulanıyor, lütfen bekleyin.</p>
+      <div class="bar"><i class="indeterminate"></i></div>
+    </div>
+
+    <!-- Step 1: API -->
+    <div class="card wiz-panel" id="wizStep1">
+      <h2 data-i18n="wiz1Title">Adım 1 / 4 — Telegram API Anahtarı</h2>
+      <ol class="steps">
+        <li data-i18n-html="wiz1L1">Aşağıdaki butona tıklayıp <b>my.telegram.org</b> sitesini açın, telefon numaranızı (<code>+90...</code>) girin ve Telegram uygulamanıza gelen onay kodunu yazarak giriş yapın.</li>
+        <li data-i18n-html="wiz1L2">Açılan sayfada <b>sol üstteki "API development tools"</b> bağlantısına tıklayın.</li>
+        <li data-i18n-html="wiz1L3">Yeni uygulama formunda <b>App title</b>: <code>TeleDisk</code>, <b>Short name</b>: <code>teledisk</code> yazın, Platform olarak <b>Desktop</b> seçip <b>Create application</b> butonuna basın.</li>
+        <li data-i18n-html="wiz1L4">Açılan ekranda en üstte görünen <b>App api_id</b> (rakam) ve <b>App api_hash</b> (32 karakter) bilgilerini kopyalayıp aşağıya yapıştırın.</li>
+      </ol>
+      <div class="actions mb14">
+        <button class="secondary" id="btnOpenMyTg" data-i18n="openMyTg">my.telegram.org Sitesini Aç ↗</button>
+      </div>
+      <div class="grid2">
+        <label><span data-i18n="apiIdLbl">App API ID (Sadece rakam)</span><input id="inpApiId" placeholder="12345678" autocomplete="off"></label>
+        <label><span data-i18n="apiHashLbl">App API Hash (32 karakter)</span><input id="inpApiHash" type="password" placeholder="32 hex chars" autocomplete="off"></label>
+      </div>
+      <div class="actions">
+        <button class="primary" id="btnWiz1Next" data-i18n="wiz1Next">Kaydet ve 2. Adıma Geç →</button>
+      </div>
+    </div>
+
+    <!-- Step 2: Login -->
+    <div class="wiz-panel hidden" id="wizStep2">
+      <div class="tabs">
+        <button class="tab active" data-tab="qr" data-i18n="tabQr">QR Kod ile Giriş (Önerilen)</button>
+        <button class="tab" data-tab="tel" data-i18n="tabTel">Telefon Numarası</button>
+      </div>
+
+      <div class="card qr-card" id="stepQr">
+        <div class="qr-wrap">
+          <img id="qrImg" alt="QR">
+          <div id="qrLoading" class="qr-loading" data-i18n="qrLoading">QR kod hazırlanıyor...</div>
+        </div>
+        <div>
+          <h2 data-i18n="wiz2QrTitle">Adım 2 / 4 — QR Kodu Okutun</h2>
+          <ol class="steps">
+            <li data-i18n="wiz2Qr1">Telefonunuzda <b>Telegram</b> uygulamasını açın.</li>
+            <li data-i18n="wiz2Qr2"><b>Ayarlar → Cihazlar → Masaüstü Cihaz Bağla</b> yolunu izleyin.</li>
+            <li data-i18n="wiz2Qr3">Kamerayı soldaki QR koda okutun; otomatik 3. adıma geçilir.</li>
+          </ol>
+          <div class="actions">
+            <button class="secondary" id="btnWiz2Back" data-i18n="backApi">← API Bilgilerini Değiştir</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card hidden" id="stepTel">
+        <h2 data-i18n="wiz2TelTitle">Adım 2 / 4 — Telefon Numarası</h2>
+        <label><span data-i18n="phoneLbl">Ülke kodu ile telefon numaranız</span><input id="inpTel" placeholder="+90 555 123 4567" autocomplete="off"></label>
+        <div class="actions">
+          <button class="primary" id="btnKodGonder" data-i18n="sendCode">Doğrulama Kodu Gönder</button>
+          <button class="secondary" id="btnWiz2BackTel" data-i18n="back">← Geri</button>
+        </div>
+      </div>
+
+      <div class="card hidden" id="stepCode">
+        <h2 data-i18n="codeTitle">Doğrulama Kodu</h2>
+        <p class="hint" id="codeHint" data-i18n="codeHint">Telegram uygulamanıza gelen kodu girin.</p>
+        <label><span data-i18n="codeLbl">Kod</span><input id="inpCode" maxlength="8" placeholder="12345" autocomplete="off"></label>
+        <div class="actions">
+          <button class="primary" id="btnGirisYap" data-i18n="signIn">Giriş Yap</button>
+          <button class="secondary" id="btnGeriTel" data-i18n="back">Geri</button>
+        </div>
+      </div>
+
+      <div class="card hidden" id="stepPass">
+        <h2 data-i18n="passTitle">İki Adımlı Doğrulama</h2>
+        <p class="hint" data-i18n="passHint">Telegram hesabınızın bulut şifresini girin.</p>
+        <label><span data-i18n="passLbl">Bulut Şifresi</span><input id="inpPass" type="password" autocomplete="off"></label>
+        <div class="actions"><button class="primary" id="btnPassOnayla" data-i18n="confirm">Onayla ve Devam Et →</button></div>
+      </div>
+    </div>
+
+    <!-- Step 3: Encryption -->
+    <div class="card wiz-panel hidden" id="wizStep3">
+      <h2 data-i18n="wiz3Title">Adım 3 / 4 — Dosya Şifreleme (AES-256)</h2>
+      <p class="hint" data-i18n="wiz3Hint">Dosyalarınızın Telegram'a gönderilmeden önce bilgisayarınızda şifrelenmesini ister misiniz?</p>
+      <div class="choice-grid">
+        <label class="choice-card active" id="chEncOn">
+          <input type="radio" name="wizEnc" value="on" checked>
+          <b data-i18n="encOnTitle">🔒 Evet, AES-256 ile Şifrele (Önerilen)</b>
+          <span data-i18n="encOnDesc">Dosya içeriği ve adları gizlenir. Hızı düşürmez; telefondan Telegram uygulamasıyla doğrudan açılamaz.</span>
+        </label>
+        <label class="choice-card" id="chEncOff">
+          <input type="radio" name="wizEnc" value="off">
+          <b data-i18n="encOffTitle">🔓 Hayır, Şifresiz Kullan</b>
+          <span data-i18n="encOffDesc">Dosyalar Telegram kanalında açık durur; telefondan da doğrudan açabilirsiniz.</span>
+        </label>
+      </div>
+      <div id="wizEncPassBox">
+        <div class="grid2">
+          <label><span data-i18n="encPass1">Ana Parola (en az 6 karakter)</span><input id="wizEncPass1" type="password" autocomplete="off"></label>
+          <label><span data-i18n="encPass2">Parolayı Tekrar Girin</span><input id="wizEncPass2" type="password" autocomplete="off"></label>
+        </div>
+        <p class="hint warn" data-i18n="encWarn">Bu parolayı unutursanız şifreli dosyalarınızı geri açamazsınız. Güvenli bir yere not alın.</p>
+      </div>
+      <div class="actions">
+        <button class="primary" id="btnWiz3Next" data-i18n="wiz3Next">Kaydet ve 4. Adıma Geç →</button>
+      </div>
+    </div>
+
+    <!-- Step 4: Components & Mount -->
+    <div class="card wiz-panel hidden" id="wizStep4">
+      <h2 data-i18n="wiz4Title">Adım 4 / 4 — Bileşenler ve Sürücü Bağlama</h2>
+      <div class="alert hidden" id="wizCompAlert">
+        <span data-i18n="compAlert"><b>Tam Mod Bileşenleri (rclone + WinFsp):</b> 50 MB dosya sınırını kaldırmak için tek tıkla resmi kaynaklarından indirip kurabilirsiniz.</span>
+        <button class="primary" id="btnWizPrepare" data-i18n="prepareBtn">Otomatik Hazırla</button>
+      </div>
+      <p class="hint ok-text hidden" id="wizCompOk" data-i18n="compOk">✓ rclone ve WinFsp hazır — sınırsız dosya boyutu destekleniyor.</p>
+      <div class="grid2">
+        <label><span data-i18n="letterLbl">Sürücü Harfi</span><select id="wizLetter"></select></label>
+        <label><span data-i18n="channelLbl">Depo Kanalı</span><input id="wizChannel" disabled value="TeleDisk Depo"></label>
+      </div>
+      <div class="actions">
+        <button class="primary" id="btnWizFinish" data-i18n="wizFinish">Kurulumu Tamamla ve Sürücüyü Bağla ✓</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Drive Dashboard -->
+  <section id="viewSurucu" class="view hidden">
+    <div class="drive-card" id="driveCard">
+      <div class="drive-info">
+        <h1 id="driveTitle">TeleDisk</h1>
+        <p class="sub" id="driveSub">—</p>
+        <div class="badges">
+          <span class="badge" id="badgeEnc">AES-256</span>
+          <span class="badge" id="badgeMode">—</span>
+        </div>
+      </div>
+      <div class="drive-actions">
+        <label class="letter-pick"><span data-i18n="letterLbl">Harf</span><select id="selLetter"></select></label>
+        <button class="primary" id="btnBagla" data-i18n="mountBtn">Sürücüyü Bağla</button>
+        <button class="secondary hidden" id="btnSurucuAc" data-i18n="openDrive">Gezgin'de Aç</button>
+        <button class="secondary hidden" id="btnAyir" data-i18n="unmountBtn">Bağlantıyı Kes</button>
+      </div>
+    </div>
+
+    <div class="stats">
+      <div class="stat"><b id="stFiles">0</b><span data-i18n="statFiles">Dosya</span></div>
+      <div class="stat"><b id="stEnc">0</b><span data-i18n="statEnc">Şifreli</span></div>
+      <div class="stat"><b id="stDirs">0</b><span data-i18n="statDirs">Klasör</span></div>
+      <div class="stat"><b id="stBytes">0 B</b><span data-i18n="statBytes">Telegram'da</span></div>
+    </div>
+
+    <div class="alert hidden" id="alertComp">
+      <span data-i18n="compAlert"><b>Tam Mod Bileşenleri (rclone + WinFsp):</b> 50 MB dosya sınırını kaldırmak için tek tıkla kurabilirsiniz.</span>
+      <button class="primary" id="btnPrepare" data-i18n="prepareBtn">Otomatik Hazırla</button>
+    </div>
+
+    <div class="card">
+      <h2 data-i18n="transfersTitle">Aktif Transferler</h2>
+      <div id="activityList"><p class="empty" data-i18n="noTransfers">Aktif transfer yok.</p></div>
+    </div>
+  </section>
+
+  <!-- Encryption View -->
+  <section id="viewSifreleme" class="view hidden">
+    <h1><span class="accent">AES-256</span> <span data-i18n="navEnc">Şifreleme</span></h1>
+    <p class="sub" data-i18n="encPageSub">Dosyalar bilgisayarınızdan çıkmadan önce AES-256-CTR ile şifrelenir; indeks yedeği AES-256-GCM ile korunur.</p>
+    <div class="card">
+      <p class="hint" id="encStatusText"></p>
+      <label class="check"><input type="checkbox" id="chkEncEnabled"> <span data-i18n="encCheck">Yeni yüklenen tüm dosyaları ve indeks yedeğini AES-256 ile şifrele</span></label>
+      <label><span data-i18n="encPass1">Ana Parola</span><input id="inpEncPass" type="password" autocomplete="off"></label>
+      <p class="hint warn" data-i18n="encWarn">Bu parolayı unutursanız şifreli dosyalarınızı geri açamazsınız.</p>
+      <div class="actions"><button class="primary" id="btnEncSave" data-i18n="save">Kaydet</button></div>
+    </div>
+  </section>
+
+  <!-- Settings View -->
+  <section id="viewAyarlar" class="view hidden">
+    <h1 data-i18n="navSettings">Ayarlar</h1>
+    <div class="card">
+      <label class="check"><input type="checkbox" id="optAutoMount"> <span data-i18n="autoMountLbl">Uygulama açıldığında sürücüyü otomatik bağla</span></label>
+      <label><span data-i18n="cacheLbl">Yerel Önbellek Limiti (GB)</span><input id="optCache" type="number" min="1" max="500"></label>
+      <div class="actions"><button class="primary" id="btnAyarKaydet" data-i18n="save">Kaydet</button></div>
+    </div>
+    <div class="card">
+      <p class="hint"><span data-i18n="channelLbl">Depo Kanalı</span>: <b id="chTitle">TeleDisk Depo</b></p>
+      <div class="actions">
+        <button class="secondary" id="btnYedekle" data-i18n="backupBtn">İndeksi Yedekle</button>
+        <button class="secondary" id="btnVeriAc" data-i18n="dataDirBtn">Veri Klasörünü Aç</button>
+        <button class="danger" id="btnCikis" data-i18n="logoutBtn">Hesaptan Çıkış Yap</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Logs View -->
+  <section id="viewKayitlar" class="view hidden">
+    <h1 data-i18n="navLogs">Kayıtlar</h1>
+    <pre id="logOut" class="log"></pre>
+  </section>
+
+  <div id="toast" class="toast hidden"></div>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

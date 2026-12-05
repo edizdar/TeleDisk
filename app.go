@@ -1,0 +1,915 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+
+	"teledisk/internal/crypto"
+	"teledisk/internal/index"
+	"teledisk/internal/mount"
+	"teledisk/internal/telegram"
+	"teledisk/internal/webdav"
+)
+
+type Config struct {
+	APIID            int                  `json:"apiId,omitempty"`
+	APIHashEnc       string               `json:"apiHashEnc,omitempty"`
+	SessionEnc       string               `json:"sessionEnc,omitempty"`
+	EncPassphraseEnc string               `json:"encPassphraseEnc,omitempty"`
+	EncSalt          string               `json:"encSalt,omitempty"`
+	EncFingerprint   string               `json:"encFingerprint,omitempty"`
+	EncEnabled       bool                 `json:"encEnabled"`
+	Channel          *telegram.ChannelRef `json:"channel,omitempty"`
+	LastBackupMsgID  int                  `json:"lastBackupMsgId,omitempty"`
+	Letter           string               `json:"letter,omitempty"`
+	CacheSizeGB      int                  `json:"cacheSizeGB,omitempty"`
+	AutoMount        bool                 `json:"autoMount"`
+	WizardDone       bool                 `json:"wizardDone"`
+	Lang             string               `json:"lang,omitempty"`
+
+	// Runtime-only decrypted secrets (never serialized)
+	apiHash       string
+	sessionData   []byte
+	encPassphrase string
+}
+
+type QRState struct {
+	DataURL string `json:"dataUrl"`
+	Expires int64  `json:"expires"`
+}
+
+type MountedInfo struct {
+	Letter string `json:"letter"`
+	Mode   string `json:"mode"`
+}
+
+type EncryptionInfo struct {
+	Enabled        bool `json:"enabled"`
+	HasKey         bool `json:"hasKey"`
+	EncryptedFiles int  `json:"encryptedFiles"`
+}
+
+type AppState struct {
+	Status      string              `json:"status"`
+	WizardDone  bool                `json:"wizardDone"`
+	Lang        string              `json:"lang"`
+	HasAPI      bool                `json:"hasApi"`
+	APIID       string              `json:"apiId"`
+	User        *telegram.UserInfo  `json:"user"`
+	QR          *QRState            `json:"qr"`
+	Channel     string              `json:"channel"`
+	Mounted     *MountedInfo        `json:"mounted"`
+	Letter      string              `json:"letter"`
+	CacheSizeGB int                 `json:"cacheSizeGB"`
+	AutoMount   bool                `json:"autoMount"`
+	FreeLetters []string            `json:"freeLetters"`
+	WinFsp      bool                `json:"winfsp"`
+	HasRclone   bool                `json:"hasRclone"`
+	Encryption  EncryptionInfo      `json:"encryption"`
+	Stats       index.Stats         `json:"stats"`
+	Activity    []webdav.Activity   `json:"activity"`
+	Logs        []string            `json:"logs"`
+	DataDir     string              `json:"dataDir"`
+}
+
+type App struct {
+	ctx        context.Context
+	mu         sync.Mutex
+	dataDir    string
+	configFile string
+	logFile    string
+	cfg        Config
+	masterKey  []byte
+
+	tg      *telegram.Client
+	idx     *index.Store
+	srv     *webdav.Server
+	mounter *mount.Mounter
+	token   string
+
+	status   string
+	user     *telegram.UserInfo
+	qr       *QRState
+	qrCancel context.CancelFunc
+	logs     []string
+
+	backupTimer *time.Timer
+	backingUp   bool
+}
+
+func NewApp() *App {
+	base, err := os.UserConfigDir()
+	if err != nil || base == "" {
+		base = "."
+	}
+	dataDir := filepath.Join(base, "TeleDisk")
+	_ = os.MkdirAll(dataDir, 0o755)
+	a := &App{
+		dataDir:    dataDir,
+		configFile: filepath.Join(dataDir, "config.json"),
+		logFile:    filepath.Join(dataDir, "teledisk.log"),
+		status:     "bagli-degil",
+	}
+	a.loadConfig()
+	a.idx = index.NewStore(filepath.Join(dataDir, "index.json"), func() {
+		a.scheduleBackup()
+		a.emitState()
+	})
+	a.mounter = mount.NewMounter(
+		filepath.Join(dataDir, "bin"),
+		filepath.Join(dataDir, "cache"),
+		a.log,
+		func() {
+			a.mu.Lock()
+			if a.status == "baglandi" {
+				a.status = "bagli"
+			}
+			a.mu.Unlock()
+			a.log("Sürücü beklenmedik şekilde ayrıldı.")
+			a.emitState()
+		},
+	)
+	return a
+}
+
+func (a *App) startup(ctx context.Context) {
+	a.ctx = ctx
+	go func() {
+		a.resume()
+	}()
+}
+
+func (a *App) shutdown(_ context.Context) {
+	_ = a.mounter.Unmount()
+	if a.srv != nil {
+		_ = a.srv.Close()
+	}
+	if a.idx != nil {
+		_ = a.idx.SaveNow()
+	}
+	if a.tg != nil {
+		a.tg.Disconnect()
+	}
+}
+
+func (a *App) log(msg string) {
+	line := fmt.Sprintf("[%s] %s", time.Now().Format("15:04:05"), msg)
+	a.mu.Lock()
+	a.logs = append(a.logs, line)
+	if len(a.logs) > 250 {
+		a.logs = a.logs[len(a.logs)-250:]
+	}
+	a.mu.Unlock()
+	if f, err := os.OpenFile(a.logFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+		_, _ = f.WriteString(line + "\r\n")
+		_ = f.Close()
+	}
+	a.emitState()
+}
+
+func (a *App) emitState() {
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "state", a.GetState())
+	}
+}
+
+func (a *App) loadConfig() {
+	a.cfg = Config{Letter: "T", CacheSizeGB: 10, AutoMount: true, Lang: "tr"}
+	raw, err := os.ReadFile(a.configFile)
+	if err != nil {
+		return
+	}
+	_ = json.Unmarshal(raw, &a.cfg)
+	if a.cfg.Letter == "" {
+		a.cfg.Letter = "T"
+	}
+	if a.cfg.CacheSizeGB < 1 {
+		a.cfg.CacheSizeGB = 10
+	}
+	if a.cfg.Lang == "" {
+		a.cfg.Lang = "tr"
+	}
+	if a.cfg.APIHashEnc != "" {
+		if s, err := crypto.UnprotectString(a.cfg.APIHashEnc); err == nil {
+			a.cfg.apiHash = s
+		}
+	}
+	if a.cfg.SessionEnc != "" {
+		if s, err := crypto.UnprotectString(a.cfg.SessionEnc); err == nil {
+			if b, err := base64.StdEncoding.DecodeString(s); err == nil {
+				a.cfg.sessionData = b
+			}
+		}
+	}
+	if a.cfg.EncPassphraseEnc != "" {
+		if s, err := crypto.UnprotectString(a.cfg.EncPassphraseEnc); err == nil {
+			a.cfg.encPassphrase = s
+			if a.cfg.EncSalt != "" {
+				if mk, err := crypto.DeriveMasterKey(s, a.cfg.EncSalt); err == nil {
+					a.masterKey = mk
+				}
+			}
+		}
+	}
+}
+
+func (a *App) saveConfigLocked() {
+	out := a.cfg
+	if a.cfg.apiHash != "" {
+		if enc, err := crypto.ProtectString(a.cfg.apiHash); err == nil {
+			out.APIHashEnc = enc
+		}
+	} else {
+		out.APIHashEnc = ""
+	}
+	if len(a.cfg.sessionData) > 0 {
+		if enc, err := crypto.ProtectString(base64.StdEncoding.EncodeToString(a.cfg.sessionData)); err == nil {
+			out.SessionEnc = enc
+		}
+	} else {
+		out.SessionEnc = ""
+	}
+	if a.cfg.encPassphrase != "" {
+		if enc, err := crypto.ProtectString(a.cfg.encPassphrase); err == nil {
+			out.EncPassphraseEnc = enc
+		}
+	} else {
+		out.EncPassphraseEnc = ""
+	}
+	data, err := json.MarshalIndent(out, "", "  ")
+	if err != nil {
+		return
+	}
+	tmp := a.configFile + ".tmp"
+	if os.WriteFile(tmp, data, 0o600) == nil {
+		_ = os.Rename(tmp, a.configFile)
+	}
+}
+
+func (a *App) hasAPILocked() bool {
+	return a.cfg.APIID > 0 && len(a.cfg.apiHash) == 32
+}
+
+func (a *App) GetState() AppState {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	letter, mode := a.mounter.Status()
+	var mounted *MountedInfo
+	if letter != "" {
+		mounted = &MountedInfo{Letter: letter, Mode: mode}
+	}
+	st := a.idx.Stats()
+	chTitle := ""
+	if a.cfg.Channel != nil {
+		chTitle = a.cfg.Channel.Title
+	}
+	var acts []webdav.Activity
+	if a.srv != nil {
+		acts = a.srv.Activities()
+	}
+	apiIDStr := ""
+	if a.cfg.APIID > 0 {
+		apiIDStr = strconv.Itoa(a.cfg.APIID)
+	}
+	return AppState{
+		Status:      a.status,
+		WizardDone:  a.cfg.WizardDone,
+		Lang:        a.cfg.Lang,
+		HasAPI:      a.hasAPILocked(),
+		APIID:       apiIDStr,
+		User:        a.user,
+		QR:          a.qr,
+		Channel:     chTitle,
+		Mounted:     mounted,
+		Letter:      a.cfg.Letter,
+		CacheSizeGB: a.cfg.CacheSizeGB,
+		AutoMount:   a.cfg.AutoMount,
+		FreeLetters: mount.FreeLetters(letter),
+		WinFsp:      mount.WinFspInstalled(),
+		HasRclone:   a.mounter.HasRclone(),
+		Encryption: EncryptionInfo{
+			Enabled:        a.cfg.EncEnabled && len(a.masterKey) == 32,
+			HasKey:         len(a.masterKey) == 32,
+			EncryptedFiles: st.Encrypted,
+		},
+		Stats:    st,
+		Activity: acts,
+		Logs:     append([]string(nil), a.logs...),
+		DataDir:  a.dataDir,
+	}
+}
+
+func (a *App) SetLang(lang string) {
+	if lang != "tr" && lang != "en" {
+		return
+	}
+	a.mu.Lock()
+	a.cfg.Lang = lang
+	a.saveConfigLocked()
+	a.mu.Unlock()
+	a.emitState()
+}
+
+var hex32Re = regexp.MustCompile(`^[a-fA-F0-9]{32}$`)
+
+func (a *App) SaveAPI(apiIDStr, apiHash string) error {
+	id, err := strconv.Atoi(strings.TrimSpace(apiIDStr))
+	if err != nil || id <= 0 {
+		return errors.New("API ID yalnızca pozitif rakamlardan oluşmalıdır")
+	}
+	hash := strings.TrimSpace(apiHash)
+	if !hex32Re.MatchString(hash) {
+		return errors.New("API Hash 32 karakterli hex dizisi olmalıdır")
+	}
+	a.mu.Lock()
+	a.cfg.APIID = id
+	a.cfg.apiHash = hash
+	a.saveConfigLocked()
+	a.mu.Unlock()
+	a.log("Telegram API anahtarları kaydedildi.")
+	return nil
+}
+
+func (a *App) newTGClient(useSavedSession bool) (*telegram.Client, error) {
+	a.mu.Lock()
+	if !a.hasAPILocked() {
+		a.mu.Unlock()
+		return nil, errors.New("önce Telegram API bilgilerini girin")
+	}
+	if a.tg != nil {
+		a.tg.Disconnect()
+	}
+	var initial []byte
+	if useSavedSession {
+		initial = append([]byte(nil), a.cfg.sessionData...)
+	}
+	apiID := a.cfg.APIID
+	apiHash := a.cfg.apiHash
+	a.mu.Unlock()
+
+	client := telegram.NewClient(apiID, apiHash, initial, func(sess []byte) {
+		a.mu.Lock()
+		a.cfg.sessionData = sess
+		a.saveConfigLocked()
+		a.mu.Unlock()
+	}, a.log)
+
+	a.mu.Lock()
+	a.tg = client
+	a.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	if err := client.Connect(ctx); err != nil {
+		return nil, err
+	}
+	return client, nil
+}
+
+func (a *App) resume() {
+	a.mu.Lock()
+	canResume := a.hasAPILocked() && len(a.cfg.sessionData) > 0
+	if canResume {
+		a.status = "baglaniyor"
+	}
+	a.mu.Unlock()
+	a.emitState()
+	if !canResume {
+		return
+	}
+	a.log("Kayıtlı oturumla Telegram'a bağlanılıyor...")
+	client, err := a.newTGClient(true)
+	if err != nil {
+		a.mu.Lock()
+		a.status = "bagli-degil"
+		a.mu.Unlock()
+		a.log("Bağlantı hatası: " + err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	ok, err := client.IsAuthorized(ctx)
+	if err != nil || !ok {
+		a.mu.Lock()
+		a.cfg.sessionData = nil
+		a.saveConfigLocked()
+		a.status = "bagli-degil"
+		a.mu.Unlock()
+		a.log("Telegram oturumu geçersiz. Lütfen tekrar giriş yapın.")
+		return
+	}
+	if err := a.afterLogin(); err != nil {
+		a.mu.Lock()
+		a.status = "bagli-degil"
+		a.mu.Unlock()
+		a.log("Oturum başlatma hatası: " + err.Error())
+	}
+}
+
+func (a *App) StartQR() error {
+	a.mu.Lock()
+	if a.qrCancel != nil || a.status == "baglaniyor" {
+		a.mu.Unlock()
+		return nil
+	}
+	qrCtx, cancel := context.WithCancel(context.Background())
+	a.qrCancel = cancel
+	a.status = "qr-bekleniyor"
+	a.mu.Unlock()
+	a.emitState()
+
+	go func() {
+		defer func() {
+			a.mu.Lock()
+			a.qrCancel = nil
+			a.qr = nil
+			a.mu.Unlock()
+			a.emitState()
+		}()
+		client, err := a.newTGClient(false)
+		if err != nil {
+			a.mu.Lock()
+			if a.status == "qr-bekleniyor" {
+				a.status = "bagli-degil"
+			}
+			a.mu.Unlock()
+			a.log("QR başlatma hatası: " + err.Error())
+			return
+		}
+		needPwd, err := client.QRLogin(qrCtx, func(dataURL string, expiresMs int64) {
+			a.mu.Lock()
+			a.qr = &QRState{DataURL: dataURL, Expires: expiresMs}
+			a.mu.Unlock()
+			a.emitState()
+		})
+		if err != nil {
+			a.mu.Lock()
+			if a.status == "qr-bekleniyor" {
+				a.status = "bagli-degil"
+			}
+			a.mu.Unlock()
+			if !errors.Is(err, context.Canceled) {
+				a.log("QR giriş hatası: " + err.Error())
+			}
+			return
+		}
+		if needPwd {
+			a.mu.Lock()
+			a.status = "sifre-bekleniyor"
+			a.mu.Unlock()
+			a.emitState()
+			return
+		}
+		if err := a.afterLogin(); err != nil {
+			a.log("Giriş sonrası hata: " + err.Error())
+		}
+	}()
+	return nil
+}
+
+func (a *App) CancelQR() {
+	a.mu.Lock()
+	if a.qrCancel != nil {
+		a.qrCancel()
+		a.qrCancel = nil
+	}
+	a.qr = nil
+	if a.status == "qr-bekleniyor" {
+		a.status = "bagli-degil"
+	}
+	a.mu.Unlock()
+	a.emitState()
+}
+
+func (a *App) SendCode(phone string) (bool, error) {
+	a.CancelQR()
+	clean := normalizePhone(phone)
+	if clean == "" {
+		return false, errors.New("geçersiz telefon numarası (örn: +90 555 123 4567)")
+	}
+	client, err := a.newTGClient(false)
+	if err != nil {
+		return false, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	viaApp, err := client.SendCode(ctx, clean)
+	if err != nil {
+		return false, err
+	}
+	a.mu.Lock()
+	a.status = "kod-bekleniyor"
+	a.mu.Unlock()
+	a.log("Doğrulama kodu gönderildi: " + clean)
+	return viaApp, nil
+}
+
+func (a *App) SignIn(code string) (bool, error) {
+	a.mu.Lock()
+	client := a.tg
+	a.mu.Unlock()
+	if client == nil {
+		return false, errors.New("önce doğrulama kodu isteyin")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	needPwd, err := client.SignIn(ctx, code)
+	if err != nil {
+		return false, err
+	}
+	if needPwd {
+		a.mu.Lock()
+		a.status = "sifre-bekleniyor"
+		a.mu.Unlock()
+		a.emitState()
+		return true, nil
+	}
+	return false, a.afterLogin()
+}
+
+func (a *App) CheckPassword(password string) error {
+	a.mu.Lock()
+	client := a.tg
+	a.mu.Unlock()
+	if client == nil {
+		return errors.New("aktif Telegram bağlantısı yok")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	if err := client.CheckPassword(ctx, password); err != nil {
+		return err
+	}
+	return a.afterLogin()
+}
+
+func (a *App) afterLogin() error {
+	a.mu.Lock()
+	client := a.tg
+	savedCh := a.cfg.Channel
+	a.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	me, err := client.Me(ctx)
+	if err != nil {
+		return err
+	}
+	ch, created, err := client.EnsureChannel(ctx, savedCh)
+	if err != nil {
+		return err
+	}
+
+	a.mu.Lock()
+	a.user = me
+	a.qr = nil
+	a.cfg.Channel = ch
+	a.saveConfigLocked()
+	a.mu.Unlock()
+
+	a.log(fmt.Sprintf("Bağlandı: %s (Depo kanalı: %s)", me.Name, ch.Title))
+	a.loadIndex(ctx, created)
+
+	if err := a.startServer(); err != nil {
+		return err
+	}
+
+	a.mu.Lock()
+	a.status = "bagli"
+	autoMount := a.cfg.WizardDone && a.cfg.AutoMount
+	letter := a.cfg.Letter
+	a.mu.Unlock()
+	a.emitState()
+
+	if autoMount {
+		go func() {
+			_, _ = a.Mount(letter)
+		}()
+	}
+	return nil
+}
+
+func (a *App) loadIndex(ctx context.Context, fresh bool) {
+	hasLocal := a.idx.Load()
+	if fresh {
+		if !hasLocal {
+			_ = a.idx.SaveNow()
+		}
+		return
+	}
+	a.mu.Lock()
+	known := 0
+	if hasLocal {
+		known = a.cfg.LastBackupMsgID
+	}
+	mk := a.masterKey
+	a.mu.Unlock()
+
+	msgID, snap, same, err := a.tg.FindLatestIndex(ctx, known, mk)
+	if err != nil {
+		a.log("Telegram indeks yedeği okunamadı: " + err.Error())
+		return
+	}
+	if snap != nil && !same && (!hasLocal || snap.Rev > a.idx.Rev()) {
+		a.idx.FromSnapshot(snap)
+		_ = a.idx.SaveNow()
+		a.mu.Lock()
+		a.cfg.LastBackupMsgID = msgID
+		a.saveConfigLocked()
+		a.mu.Unlock()
+		a.log(fmt.Sprintf("İndeks Telegram'dan geri yüklendi (%d dosya).", a.idx.Stats().Files))
+	}
+}
+
+func (a *App) startServer() error {
+	a.mu.Lock()
+	if a.srv != nil {
+		a.mu.Unlock()
+		return nil
+	}
+	tokBytes := make([]byte, 24)
+	_, _ = rand.Read(tokBytes)
+	a.token = hex.EncodeToString(tokBytes)
+	srv := webdav.NewServer(
+		a.idx,
+		a.tg,
+		filepath.Join(a.dataDir, "temp"),
+		a.token,
+		a.log,
+		a.emitState,
+		func() webdav.EncryptionState {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			return webdav.EncryptionState{
+				Enabled:   a.cfg.EncEnabled && len(a.masterKey) == 32,
+				MasterKey: a.masterKey,
+			}
+		},
+	)
+	a.srv = srv
+	a.mu.Unlock()
+
+	port, err := srv.Start()
+	if err != nil {
+		return err
+	}
+	a.log(fmt.Sprintf("Yerel WebDAV sunucusu hazır: 127.0.0.1:%d", port))
+	return nil
+}
+
+func (a *App) ConfigureEncryption(enabled bool, passphrase string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if enabled {
+		if passphrase != "" {
+			if len(passphrase) < 6 {
+				return errors.New("şifreleme parolası en az 6 karakter olmalıdır")
+			}
+			salt := a.cfg.EncSalt
+			if salt == "" {
+				var err error
+				salt, err = crypto.GenerateSaltHex(16)
+				if err != nil {
+					return err
+				}
+			}
+			mk, err := crypto.DeriveMasterKey(passphrase, salt)
+			if err != nil {
+				return err
+			}
+			fp := crypto.KeyFingerprint(mk)
+			if a.cfg.EncFingerprint != "" && a.cfg.EncFingerprint != fp {
+				return errors.New("girilen parola mevcut şifreli dosyalarınızın anahtarıyla eşleşmiyor")
+			}
+			a.cfg.EncSalt = salt
+			a.cfg.EncFingerprint = fp
+			a.cfg.encPassphrase = passphrase
+			a.masterKey = mk
+		}
+		if len(a.masterKey) != 32 {
+			return errors.New("şifrelemeyi açmak için bir parola belirleyin")
+		}
+		a.cfg.EncEnabled = true
+		a.saveConfigLocked()
+		go a.log("AES-256-CTR uçtan uca şifreleme AKTİF.")
+	} else {
+		a.cfg.EncEnabled = false
+		a.saveConfigLocked()
+		go a.log("Yeni yüklemeler için şifreleme kapatıldı.")
+	}
+	go a.emitState()
+	return nil
+}
+
+func (a *App) PrepareComponents() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	if !a.mounter.HasRclone() {
+		if err := a.mounter.DownloadRclone(ctx); err != nil {
+			return err
+		}
+		a.emitState()
+	}
+	if !mount.WinFspInstalled() {
+		if err := a.mounter.InstallWinFsp(ctx); err != nil {
+			return err
+		}
+		a.emitState()
+	}
+	return nil
+}
+
+func (a *App) Mount(letter string) (string, error) {
+	a.mu.Lock()
+	srv := a.srv
+	token := a.token
+	cacheGB := a.cfg.CacheSizeGB
+	if letter == "" {
+		letter = a.cfg.Letter
+	}
+	a.mu.Unlock()
+	if srv == nil {
+		return "", errors.New("önce Telegram hesabınıza bağlanın")
+	}
+	l, mode, err := a.mounter.Mount(letter, srv.Port(), token, cacheGB)
+	if err != nil {
+		return "", err
+	}
+	a.mu.Lock()
+	a.cfg.Letter = l
+	a.status = "baglandi"
+	a.saveConfigLocked()
+	a.mu.Unlock()
+	a.log(fmt.Sprintf("%s: sürücüsü bağlandı (%s).", l, mode))
+	a.emitState()
+	return l, nil
+}
+
+func (a *App) Unmount() error {
+	if err := a.mounter.Unmount(); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	if a.status == "baglandi" {
+		a.status = "bagli"
+	}
+	a.mu.Unlock()
+	a.log("Sürücü bağlantısı kesildi.")
+	a.emitState()
+	return nil
+}
+
+func (a *App) OpenDrive() {
+	l, _ := a.mounter.Status()
+	if l != "" {
+		_ = exec.Command("explorer.exe", l+`:\`).Start()
+	}
+}
+
+func (a *App) OpenURL(urlStr string) {
+	if strings.HasPrefix(urlStr, "https://") {
+		_ = exec.Command("explorer.exe", urlStr).Start()
+	}
+}
+
+func (a *App) OpenDataDir() {
+	_ = exec.Command("explorer.exe", a.dataDir).Start()
+}
+
+func (a *App) SaveSettings(autoMount bool, cacheSizeGB int) error {
+	if cacheSizeGB < 1 {
+		cacheSizeGB = 1
+	}
+	if cacheSizeGB > 500 {
+		cacheSizeGB = 500
+	}
+	a.mu.Lock()
+	a.cfg.AutoMount = autoMount
+	a.cfg.CacheSizeGB = cacheSizeGB
+	a.saveConfigLocked()
+	a.mu.Unlock()
+	a.emitState()
+	return nil
+}
+
+func (a *App) FinishWizard() {
+	a.mu.Lock()
+	a.cfg.WizardDone = true
+	a.saveConfigLocked()
+	a.mu.Unlock()
+	a.emitState()
+}
+
+func (a *App) scheduleBackup() {
+	a.mu.Lock()
+	if a.backupTimer != nil {
+		a.backupTimer.Stop()
+	}
+	a.backupTimer = time.AfterFunc(20*time.Second, func() {
+		_ = a.BackupNow()
+	})
+	a.mu.Unlock()
+}
+
+func (a *App) BackupNow() error {
+	a.mu.Lock()
+	if a.tg == nil || a.backingUp {
+		a.mu.Unlock()
+		return nil
+	}
+	a.backingUp = true
+	oldID := a.cfg.LastBackupMsgID
+	mk := a.masterKey
+	a.mu.Unlock()
+
+	defer func() {
+		a.mu.Lock()
+		a.backingUp = false
+		a.mu.Unlock()
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	snap := a.idx.ToSnapshot()
+	newID, err := a.tg.BackupIndex(ctx, snap, filepath.Join(a.dataDir, "temp"), mk)
+	if err != nil {
+		a.log("İndeks yedekleme hatası: " + err.Error())
+		return err
+	}
+	a.mu.Lock()
+	a.cfg.LastBackupMsgID = newID
+	a.saveConfigLocked()
+	a.mu.Unlock()
+	if oldID != 0 && oldID != newID {
+		_ = a.tg.DeleteMessages(ctx, []int{oldID})
+	}
+	a.log(fmt.Sprintf("İndeks Telegram'a yedeklendi (rev %d).", snap.Rev))
+	return nil
+}
+
+func (a *App) Logout() error {
+	_ = a.mounter.Unmount()
+	if a.srv != nil {
+		_ = a.srv.Close()
+		a.srv = nil
+	}
+	if a.tg != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_ = a.tg.Logout(ctx)
+		cancel()
+		a.tg.Disconnect()
+		a.tg = nil
+	}
+	a.mu.Lock()
+	a.cfg.sessionData = nil
+	a.cfg.Channel = nil
+	a.cfg.LastBackupMsgID = 0
+	a.cfg.WizardDone = false
+	a.saveConfigLocked()
+	a.user = nil
+	a.status = "bagli-degil"
+	a.mu.Unlock()
+	_ = os.Remove(filepath.Join(a.dataDir, "index.json"))
+	a.idx.Reset()
+	a.emitState()
+	return nil
+}
+
+func normalizePhone(p string) string {
+	s := strings.TrimSpace(p)
+	hasPlus := strings.HasPrefix(s, "+") || strings.HasPrefix(s, "00")
+	var d strings.Builder
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			d.WriteRune(r)
+		}
+	}
+	num := d.String()
+	if strings.HasPrefix(s, "00") && len(num) >= 2 {
+		num = num[2:]
+	}
+	if !hasPlus {
+		num = strings.TrimLeft(num, "0")
+		if len(num) == 10 && strings.HasPrefix(num, "5") {
+			num = "90" + num
+		}
+	}
+	if len(num) < 8 {
+		return ""
+	}
+	return "+" + num
+}

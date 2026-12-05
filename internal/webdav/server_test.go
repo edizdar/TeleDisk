@@ -1,0 +1,154 @@
+package webdav
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"teledisk/internal/crypto"
+	"teledisk/internal/index"
+)
+
+type mockStorage struct {
+	mu    sync.Mutex
+	next  int
+	blobs map[int]struct {
+		name string
+		data []byte
+	}
+}
+
+func (m *mockStorage) UploadFile(_ context.Context, localPath, displayName, _ string, _ func(int64)) (int, int64, error) {
+	b, err := os.ReadFile(localPath)
+	if err != nil {
+		return 0, 0, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.next++
+	id := m.next
+	m.blobs[id] = struct {
+		name string
+		data []byte
+	}{name: displayName, data: b}
+	return id, int64(len(b)), nil
+}
+
+func (m *mockStorage) ReadRange(_ context.Context, msgID int, start, end int64, dst io.Writer) error {
+	m.mu.Lock()
+	b := m.blobs[msgID].data
+	m.mu.Unlock()
+	_, err := dst.Write(b[start : end+1])
+	return err
+}
+
+func (m *mockStorage) DeleteMessages(_ context.Context, ids []int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, id := range ids {
+		delete(m.blobs, id)
+	}
+	return nil
+}
+
+func TestWebDAVEncryptedEndToEnd(t *testing.T) {
+	dir := t.TempDir()
+	idx := index.NewStore(filepath.Join(dir, "index.json"), nil)
+	salt, _ := crypto.GenerateSaltHex(16)
+	mk, _ := crypto.DeriveMasterKey("webdav-test-key", salt)
+	store := &mockStorage{
+		next: 100,
+		blobs: make(map[int]struct {
+			name string
+			data []byte
+		}),
+	}
+	token := "secret-bearer-token"
+	srv := NewServer(idx, store, filepath.Join(dir, "tmp"), token, nil, nil, func() EncryptionState {
+		return EncryptionState{Enabled: true, MasterKey: mk}
+	})
+	port, err := srv.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	base := fmt.Sprintf("http://127.0.0.1:%d", port)
+	do := func(method, path string, headers map[string]string, body []byte) (*http.Response, []byte) {
+		var r io.Reader
+		if body != nil {
+			r = bytes.NewReader(body)
+		}
+		req, err := http.NewRequest(method, base+path, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		return resp, b
+	}
+
+	// 1. Unauthorized without token
+	resp, _ := do("PROPFIND", "/", nil, nil)
+	if resp.StatusCode != 401 {
+		t.Fatalf("expected 401, got %d", resp.StatusCode)
+	}
+
+	auth := map[string]string{"Authorization": "Bearer " + token}
+
+	// 2. MKCOL
+	resp, _ = do("MKCOL", "/Belgeler", auth, nil)
+	if resp.StatusCode != 201 {
+		t.Fatalf("MKCOL expected 201, got %d", resp.StatusCode)
+	}
+
+	// 3. Encrypted PUT
+	payload := bytes.Repeat([]byte("TeleDisk Go+Wails AES-256-CTR uçtan uca şifreleme testi! "), 25)
+	resp, _ = do("PUT", "/Belgeler/gizli.txt", auth, payload)
+	if resp.StatusCode != 201 {
+		t.Fatalf("PUT expected 201, got %d", resp.StatusCode)
+	}
+
+	// Check stored blob is encrypted and anonymized
+	for _, v := range store.blobs {
+		if !strings.HasSuffix(v.name, ".enc") || strings.Contains(v.name, "gizli") {
+			t.Fatalf("expected anonymized .enc filename, got %q", v.name)
+		}
+		if bytes.Equal(v.data, payload) {
+			t.Fatal("stored Telegram blob was not encrypted")
+		}
+	}
+
+	// 4. Full GET
+	resp, got := do("GET", "/Belgeler/gizli.txt", auth, nil)
+	if resp.StatusCode != 200 || !bytes.Equal(got, payload) {
+		t.Fatalf("GET mismatch (status %d)", resp.StatusCode)
+	}
+
+	// 5. Partial Range GET
+	rngHdr := map[string]string{"Authorization": "Bearer " + token, "Range": "bytes=17-123"}
+	resp, got = do("GET", "/Belgeler/gizli.txt", rngHdr, nil)
+	if resp.StatusCode != 206 || !bytes.Equal(got, payload[17:124]) {
+		t.Fatalf("Range GET mismatch (status %d)", resp.StatusCode)
+	}
+
+	// 6. DELETE cleans up Telegram message
+	resp, _ = do("DELETE", "/Belgeler/gizli.txt", auth, nil)
+	if resp.StatusCode != 204 || len(store.blobs) != 0 {
+		t.Fatalf("DELETE failed (status %d, blobs=%d)", resp.StatusCode, len(store.blobs))
+	}
+}

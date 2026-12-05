@@ -1,0 +1,120 @@
+# TeleDisk — Uçtan Uca AES-256 Şifreli Telegram Sanal Diski / Encrypted Telegram Virtual Drive
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Go](https://img.shields.io/badge/Go-1.24+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![Wails](https://img.shields.io/badge/Wails-v2-DF0000)](https://wails.io/)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows)](https://github.com/edizdar/TeleDisk/releases)
+
+**[🇹🇷 Türkçe](#-türkçe)** | **[🇬🇧 English](#-english)**
+
+---
+
+<p align="center">
+  <img src="docs/screenshots/wizard-step1-api.png" alt="TeleDisk Kurulum Sihirbazı" width="48%">
+  <img src="docs/screenshots/dashboard.png" alt="TeleDisk Sürücü Paneli" width="48%">
+</p>
+
+---
+
+## 🇹🇷 Türkçe
+
+**TeleDisk**, Telegram hesabınızı Windows üzerinde şifreli bir sanal sabit disk (`T:`, `U:` vb.) olarak kullanmanızı sağlayan, **Go + Wails** ile geliştirilmiş, açık kaynaklı, hafif ve sıfır telemetrili masaüstü uygulamasıdır.
+
+### Öne Çıkan Özellikler
+* **Hafif Native Uygulama (Electron Yok):** Windows 10/11'de yerleşik gelen Edge WebView2 motorunu kullanır; Chromium taşımadığı için düşük boyutlu ve çok düşük RAM tüketimlidir.
+* **Uçtan Uca AES-256 Şifreleme:**
+  * Dosyalar bilgisayarınızdan çıkmadan önce **AES-256-CTR** (scrypt + dosya başına benzersiz HKDF-SHA256 anahtarı) ile şifrelenir.
+  * CTR modu sayesinde büyük videolarda ve arşivlerde rastgele erişimli (`Range`) ileri/geri sarma anlık çalışır; donanım hızlandırmalı AES-NI ile hız kaybı yaşanmaz.
+  * Şifreleme açıkken dosya adları Telegram'a `td_...enc` olarak anonimleştirilerek gönderilir.
+  * Klasör/dosya indeksi Telegram'daki özel kanalınıza **AES-256-GCM** ile bütünlük korumalı ve şifreli olarak yedeklenir.
+* **Windows DPAPI Koruması:** Telegram oturumu, API Hash ve şifreleme parolası diske asla düz metin olarak yazılmaz; Windows `CryptProtectData` (DPAPI) ile kullanıcıya özel şifrelenir.
+* **Sıfır Sunucu / Sıfır Veritabanı:** PostgreSQL, Docker veya harici sunucu gerekmez; tüm verileriniz kendi özel Telegram kanalınızda (`TeleDisk Depo`) saklanır.
+* **Sınırsız Dosya Boyutu:** 2 GB üstü dosyaları otomatik 1900 MB parçalara böler. Tam mod bileşenleri (`rclone` + `WinFsp`) 4. adımda tek tıkla resmi kaynaklarından indirilir.
+* **Çift Dil (TR / EN) ve Responsive Arayüz:** Uygulama içinden anında Türkçe veya İngilizce geçişi yapılabilir.
+
+---
+
+### Adım Adım Kurulum ve Kullanım
+
+1. **[Releases](https://github.com/edizdar/TeleDisk/releases)** sayfasından `TeleDisk-windows-amd64.exe` dosyasını indirip çalıştırın.
+2. **Adım 1 — Telegram API Anahtarı Alma (Tek Seferlik):**
+   * Uygulamadaki **my.telegram.org Sitesini Aç ↗** butonuna tıklayın.
+   * Telefon numaranızı ülke kodu ile (`+90...`) girin ve Telegram uygulamanıza gelen onay kodunu yazarak giriş yapın.
+   * Açılan sayfada **sol üstteki "API development tools"** bağlantısına tıklayın.
+   * Yeni uygulama formunda **App title**: `TeleDisk`, **Short name**: `teledisk` yazın, Platform olarak **Desktop** seçip **Create application** butonuna basın.
+   * Açılan ekranda en üstte görünen **App api_id** (rakam) ve **App api_hash** (32 karakter) değerlerini kopyalayıp TeleDisk'teki alanlara yapıştırın ve **Kaydet ve 2. Adıma Geç** butonuna basın.
+3. **Adım 2 — Telegram Girişi:**
+   * **QR Kod ile:** Telefonunuzda Telegram → *Ayarlar → Cihazlar → Masaüstü Cihaz Bağla* yolunu izleyip QR kodu okutun (iki adımlı doğrulama varsa bulut şifrenizi girin).
+   * Alternatif olarak **Telefon Numarası** sekmesinden kod ile de giriş yapabilirsiniz.
+4. **Adım 3 — AES-256 Şifreleme Seçimi:**
+   * **🔒 Evet, AES-256 ile Şifrele (Önerilen):** En az 6 karakterli güçlü bir ana parola belirleyin. *(Parolayı unutursanız şifreli dosyalar kurtarılamaz; güvenli bir yere not alın.)*
+   * **🔓 Hayır, Şifresiz Kullan:** Dosyaların telefonunuzdaki Telegram uygulamasından da doğrudan açılmasını istiyorsanız bu seçeneği seçebilirsiniz.
+5. **Adım 4 — Bileşenler ve Sürücü Bağlama:**
+   * **Kurulumu Tamamla ve Sürücüyü Bağla** butonuna tıklayın. `rclone` veya `WinFsp` eksikse uygulama bunları otomatik olarak resmi kaynaklarından indirip kurar (WinFsp kurulumunda Windows yönetici iznini onaylayın) ve seçtiğiniz sürücüyü (`T:`) Windows Gezgini'nde açar.
+
+---
+
+### Kaynak Koddan Derleme
+```powershell
+git clone https://github.com/edizdar/TeleDisk.git
+cd TeleDisk
+go test -v ./...
+wails build -clean -platform windows/amd64 -ldflags "-s -w"
+```
+
+---
+
+## 🇬🇧 English
+
+**TeleDisk** is a lightweight, open-source, zero-telemetry Windows desktop application built with **Go + Wails** that turns your Telegram account into an end-to-end **AES-256 encrypted** virtual hard drive (`T:`, `U:`, etc.).
+
+### Key Features
+* **Lightweight Native Binary (No Electron):** Uses Windows' built-in Edge WebView2 engine — no bundled Chromium, low memory footprint.
+* **End-to-End AES-256 Encryption:**
+  * Files are encrypted locally with **AES-256-CTR** (scrypt master key + per-file HKDF-SHA256 keys) before leaving your PC.
+  * Supports instant random-access seeking (`Range` requests) for large videos and archives with virtually zero CPU overhead via AES-NI.
+  * Filenames are anonymized as `td_...enc` on Telegram when encryption is enabled.
+  * Directory index backups pinned in your private Telegram channel are authenticated and encrypted with **AES-256-GCM**.
+* **Windows DPAPI Secret Protection:** Telegram session, API Hash, and encryption passphrase are encrypted at rest using Windows `CryptProtectData`.
+* **Zero Server / Zero Database:** No PostgreSQL, Docker, or external backend required; everything lives in your private Telegram channel (`TeleDisk Depo`).
+* **Unlimited File Size:** Automatically splits files over 2 GB into 1900 MB chunks. Official `rclone` and `WinFsp` components are downloaded on-demand in Step 4.
+* **Bilingual (TR / EN) & Responsive UI:** Instant language switching inside the app.
+
+---
+
+### Step-by-Step Setup Guide
+
+1. Download and run `TeleDisk-windows-amd64.exe` from the **[Releases](https://github.com/edizdar/TeleDisk/releases)** page.
+2. **Step 1 — Get Your Telegram API Key (One-time):**
+   * Click **Open my.telegram.org ↗** inside TeleDisk.
+   * Enter your phone number with country code and sign in with the confirmation code sent to your Telegram app.
+   * Click **"API development tools"** at the **top-left** of the page.
+   * Fill in **App title**: `TeleDisk`, **Short name**: `teledisk`, select **Desktop** as Platform, and click **Create application**.
+   * Copy **App api_id** (numbers) and **App api_hash** (32 hex characters) from the top of the page, paste them into TeleDisk, and click **Save & Continue**.
+3. **Step 2 — Sign In to Telegram:**
+   * Scan the QR code via Telegram mobile (*Settings → Devices → Link Desktop Device*) or use the **Phone Number** tab (+ 2FA cloud password if enabled).
+4. **Step 3 — Choose AES-256 Encryption:**
+   * Enable **AES-256 encryption** with a strong passphrase (min. 6 characters) for full privacy, or leave unencrypted if you want to view files directly inside Telegram on mobile.
+5. **Step 4 — Auto-Prepare & Mount:**
+   * Click **Finish Setup & Mount Drive**. TeleDisk automatically fetches official `rclone` and `WinFsp` if needed (approve the Windows UAC prompt for WinFsp) and opens your mounted drive (`T:`) in File Explorer.
+
+---
+
+### Build from Source
+```powershell
+git clone https://github.com/edizdar/TeleDisk.git
+cd TeleDisk
+go test -v ./...
+wails build -clean -platform windows/amd64 -ldflags "-s -w"
+```
+
+---
+
+## Geliştirici / Developer
+
+**Erol Dizdar** — [https://www.eroldizdar.tr](https://www.eroldizdar.tr)
+
+## Lisans / License
+
+Bu proje **MIT Lisansı** altında lisanslanmıştır. Detaylar için [LICENSE](LICENSE) dosyasına bakabilirsiniz.  
+This project is licensed under the **MIT License** — see the [LICENSE](LICENSE) file for details.

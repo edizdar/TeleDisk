@@ -1,0 +1,366 @@
+package mount
+
+import (
+	"archive/zip"
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+const (
+	// Resmi rclone ve WinFsp indirme adresleri (TeleDisk.exe'yi 85 MB şişirmemek için isteğe bağlı tek tıkla indirilir)
+	RcloneDownloadURL = "https://downloads.rclone.org/rclone-current-windows-amd64.zip"
+	WinfspDownloadURL = "https://github.com/winfsp/winfsp/releases/download/v2.0/winfsp-2.0.23075.msi"
+)
+
+func WinFspInstalled() bool {
+	candidates := []string{
+		`C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll`,
+		`C:\Program Files\WinFsp\bin\winfsp-x64.dll`,
+	}
+	for _, p := range candidates {
+		if _, err := os.Stat(p); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func DriveExists(letter string) bool {
+	_, err := os.Stat(letter + `:\`)
+	return err == nil
+}
+
+func FreeLetters(skip string) []string {
+	var free []string
+	for c := 'D'; c <= 'Z'; c++ {
+		l := string(c)
+		if l == skip || !DriveExists(l) {
+			free = append(free, l)
+		}
+	}
+	return free
+}
+
+type Mounter struct {
+	mu               sync.Mutex
+	binDir           string
+	cacheDir         string
+	logFn            func(string)
+	onUnexpectedExit func()
+
+	cmd    *exec.Cmd
+	mode   string
+	letter string
+}
+
+func NewMounter(binDir, cacheDir string, logFn func(string), onUnexpectedExit func()) *Mounter {
+	_ = os.MkdirAll(binDir, 0o755)
+	_ = os.MkdirAll(cacheDir, 0o755)
+	return &Mounter{
+		binDir:           binDir,
+		cacheDir:         cacheDir,
+		logFn:            logFn,
+		onUnexpectedExit: onUnexpectedExit,
+	}
+}
+
+func (m *Mounter) RclonePath() string {
+	// Önce uygulama yanındaki bin/rclone.exe, sonra PATH içinde ara
+	local := filepath.Join(m.binDir, "rclone.exe")
+	if _, err := os.Stat(local); err == nil {
+		return local
+	}
+	if p, err := exec.LookPath("rclone.exe"); err == nil {
+		return p
+	}
+	return local
+}
+
+func (m *Mounter) HasRclone() bool {
+	_, err := os.Stat(m.RclonePath())
+	return err == nil
+}
+
+func (m *Mounter) Status() (letter, mode string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.letter, m.mode
+}
+
+// DownloadRclone downloads official rclone.exe from downloads.rclone.org into binDir.
+func (m *Mounter) DownloadRclone(ctx context.Context) error {
+	if m.HasRclone() {
+		return nil
+	}
+	if m.logFn != nil {
+		m.logFn("Resmi rclone indiriliyor (downloads.rclone.org)...")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, RcloneDownloadURL, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("rclone indirilemedi: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("rclone indirme hatası: HTTP %d", resp.StatusCode)
+	}
+	zipPath := filepath.Join(m.binDir, "rclone.zip")
+	f, err := os.Create(zipPath)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(f, resp.Body)
+	_ = f.Close()
+	defer os.Remove(zipPath)
+	if copyErr != nil {
+		return copyErr
+	}
+
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return err
+	}
+	defer zr.Close()
+
+	for _, zf := range zr.File {
+		if strings.EqualFold(filepath.Base(zf.Name), "rclone.exe") {
+			rc, err := zf.Open()
+			if err != nil {
+				return err
+			}
+			dest := filepath.Join(m.binDir, "rclone.exe")
+			out, err := os.Create(dest)
+			if err != nil {
+				_ = rc.Close()
+				return err
+			}
+			_, err = io.Copy(out, rc)
+			_ = out.Close()
+			_ = rc.Close()
+			if err != nil {
+				return err
+			}
+			if m.logFn != nil {
+				m.logFn("rclone.exe başarıyla indirildi.")
+			}
+			return nil
+		}
+	}
+	return errors.New("rclone.exe arşiv içinde bulunamadı")
+}
+
+// InstallWinFsp downloads the official signed WinFsp MSI and launches msiexec.
+func (m *Mounter) InstallWinFsp(ctx context.Context) error {
+	if WinFspInstalled() {
+		return nil
+	}
+	if m.logFn != nil {
+		m.logFn("Resmi WinFsp sürücüsü indiriliyor...")
+	}
+	msiPath := filepath.Join(m.binDir, "winfsp.msi")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, WinfspDownloadURL, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("WinFsp indirilemedi: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("WinFsp indirme hatası: HTTP %d", resp.StatusCode)
+	}
+	f, err := os.Create(msiPath)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(f, resp.Body)
+	_ = f.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	if m.logFn != nil {
+		m.logFn("WinFsp kurulumu başlatıldı — Windows yönetici iznini onaylayın...")
+	}
+	cmd := exec.CommandContext(ctx, "msiexec.exe", "/i", msiPath, "/passive", "/norestart")
+	_ = cmd.Run()
+	_ = os.Remove(msiPath)
+	if !WinFspInstalled() {
+		return errors.New("WinFsp kurulumu tamamlanmadı")
+	}
+	if m.logFn != nil {
+		m.logFn("WinFsp başarıyla kuruldu.")
+	}
+	return nil
+}
+
+func (m *Mounter) Mount(letter string, port int, token string, cacheSizeGB int) (string, string, error) {
+	letter = strings.ToUpper(strings.TrimSpace(letter))
+	if len(letter) > 1 {
+		letter = letter[:1]
+	}
+	if letter == "" || letter[0] < 'A' || letter[0] > 'Z' {
+		letter = "T"
+	}
+	if DriveExists(letter) {
+		return "", "", fmt.Errorf("%s: sürücü harfi zaten kullanımda", letter)
+	}
+	if m.HasRclone() && WinFspInstalled() {
+		return m.mountRclone(letter, port, token, cacheSizeGB)
+	}
+	if m.logFn != nil {
+		m.logFn("WinFsp veya rclone eksik — Windows yerleşik WebDAV modu kullanılıyor (50 MB sınırı).")
+	}
+	return m.mountNetUse(letter, port, token)
+}
+
+func (m *Mounter) mountRclone(letter string, port int, token string, cacheSizeGB int) (string, string, error) {
+	if cacheSizeGB < 1 {
+		cacheSizeGB = 10
+	}
+	emptyConf := filepath.Join(m.cacheDir, "rclone-empty.conf")
+	if _, err := os.Stat(emptyConf); err != nil {
+		_ = os.WriteFile(emptyConf, nil, 0o600)
+	}
+	args := []string{
+		"mount", ":webdav:", letter + ":",
+		fmt.Sprintf("--webdav-url=http://127.0.0.1:%d/", port),
+		fmt.Sprintf("--webdav-bearer-token=%s", token),
+		"--webdav-vendor=other",
+		"--vfs-cache-mode=full",
+		fmt.Sprintf("--vfs-cache-max-size=%dG", cacheSizeGB),
+		"--vfs-cache-max-age=168h",
+		"--vfs-write-back=3s",
+		"--vfs-read-chunk-size=16M",
+		"--vfs-read-chunk-size-limit=256M",
+		"--buffer-size=1M",
+		"--dir-cache-time=10s",
+		"--poll-interval=0",
+		"--timeout=2h",
+		"--contimeout=30s",
+		"--low-level-retries=20",
+		"--transfers=2",
+		fmt.Sprintf("--cache-dir=%s", m.cacheDir),
+		"--volname=TeleDisk",
+		"-o", "FileSystemName=TeleDisk",
+		"--log-level=NOTICE",
+		"--no-checksum",
+		fmt.Sprintf("--config=%s", emptyConf),
+	}
+	cmd := exec.Command(m.RclonePath(), args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	stderr, _ := cmd.StderrPipe()
+	if err := cmd.Start(); err != nil {
+		return "", "", fmt.Errorf("rclone başlatılamadı: %w", err)
+	}
+
+	m.mu.Lock()
+	m.cmd = cmd
+	m.mu.Unlock()
+
+	var lastErr string
+	go func() {
+		sc := bufio.NewScanner(stderr)
+		for sc.Scan() {
+			line := strings.TrimSpace(sc.Text())
+			if line != "" {
+				lastErr = line
+				if m.logFn != nil {
+					m.logFn("[rclone] " + line)
+				}
+			}
+		}
+	}()
+
+	exited := make(chan error, 1)
+	go func() {
+		err := cmd.Wait()
+		exited <- err
+		m.mu.Lock()
+		wasCurrent := m.cmd == cmd
+		if wasCurrent {
+			m.cmd = nil
+			m.mode = ""
+			m.letter = ""
+		}
+		m.mu.Unlock()
+		if wasCurrent && m.onUnexpectedExit != nil {
+			m.onUnexpectedExit()
+		}
+	}()
+
+	for i := 0; i < 60; i++ {
+		select {
+		case <-exited:
+			return "", "", fmt.Errorf("rclone diski bağlayamadı: %s", lastErr)
+		default:
+		}
+		if DriveExists(letter) {
+			m.mu.Lock()
+			m.mode = "rclone"
+			m.letter = letter
+			m.mu.Unlock()
+			return letter, "rclone", nil
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	_ = m.Unmount()
+	return "", "", fmt.Errorf("sürücünün görünmesi zaman aşımına uğradı: %s", lastErr)
+}
+
+func (m *Mounter) mountNetUse(letter string, port int, token string) (string, string, error) {
+	c1 := exec.Command("sc", "start", "WebClient")
+	c1.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	_ = c1.Run()
+
+	target := fmt.Sprintf("http://127.0.0.1:%d/%s/", port, token)
+	c2 := exec.Command("net", "use", letter+":", target, "/persistent:no")
+	c2.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	out, err := c2.CombinedOutput()
+	if err != nil {
+		return "", "", fmt.Errorf("yerleşik mod (net use) başarısız: %s", strings.TrimSpace(string(out)))
+	}
+	m.mu.Lock()
+	m.mode = "netuse"
+	m.letter = letter
+	m.mu.Unlock()
+	return letter, "netuse", nil
+}
+
+func (m *Mounter) Unmount() error {
+	m.mu.Lock()
+	letter := m.letter
+	mode := m.mode
+	cmd := m.cmd
+	m.cmd = nil
+	m.mode = ""
+	m.letter = ""
+	m.mu.Unlock()
+
+	if mode == "netuse" && letter != "" {
+		c := exec.Command("net", "use", letter+":", "/delete", "/y")
+		c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+		_ = c.Run()
+	}
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+		c := exec.Command("taskkill", "/PID", fmt.Sprintf("%d", cmd.Process.Pid), "/T", "/F")
+		c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+		_ = c.Run()
+	}
+	return nil
+}

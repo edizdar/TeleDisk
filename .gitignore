@@ -1,0 +1,12 @@
+build/bin/
+dist/
+*.exe
+*.log
+*.tmp
+config.json
+index.json
+bin/
+cache/
+temp/
+.DS_Store
+Thumbs.db
