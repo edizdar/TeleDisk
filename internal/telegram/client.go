@@ -122,7 +122,7 @@ func NewClient(apiID int, apiHash string, initialSession []byte, onSaveSession f
 		Device: telegram.DeviceConfig{
 			DeviceModel:   "TeleDisk",
 			SystemVersion: "Windows",
-			AppVersion:    "1.0.10",
+			AppVersion:    "1.0.11",
 		},
 	})
 	return c

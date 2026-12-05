@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/logo.png" alt="TeleDisk Logo" width="128">
+</p>
+
 # TeleDisk — Uçtan Uca AES-256 Şifreli Telegram Sanal Diski / Encrypted Telegram Virtual Drive
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)

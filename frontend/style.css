@@ -32,10 +32,9 @@ body {
   gap: 14px;
 }
 .brand { display: flex; align-items: center; gap: 12px; padding: 4px 6px; }
-.logo {
-  width: 40px; height: 40px; border-radius: 10px;
-  background: linear-gradient(135deg, #0ea5e9, #6366f1);
-  display: grid; place-items: center; font-weight: 800; font-size: 16px; color: #fff;
+.logo-img {
+  width: 42px; height: 42px; border-radius: 10px; object-fit: contain; flex-shrink: 0;
+  box-shadow: 0 4px 12px rgba(56, 189, 248, 0.25);
 }
 .brand b { display: flex; align-items: center; gap: 6px; font-size: 16px; }
 .brand small { color: var(--muted); font-size: 11px; }
