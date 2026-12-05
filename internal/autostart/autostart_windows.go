@@ -45,3 +45,11 @@ func SetEnabled(enable bool) error {
 	exe, _ = filepath.Abs(exe)
 	return k.SetStringValue(valueName, fmt.Sprintf(`"%s"`, exe))
 }
+
+// RefreshIfEnabled updates the startup registry path to the currently running executable
+// whenever auto-start is already enabled (so version upgrades automatically take effect).
+func RefreshIfEnabled() {
+	if IsEnabled() {
+		_ = SetEnabled(true)
+	}
+}

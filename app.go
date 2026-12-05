@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	AppVersion       = "1.0.13"
+	AppVersion       = "1.0.14"
 	GitHubReleaseAPI = "https://api.github.com/repos/edizdar/TeleDisk/releases/latest"
 )
 
@@ -150,6 +150,10 @@ type App struct {
 	updateInfo   *UpdateInfo
 	directCancel context.CancelFunc
 	directState  *DirectUploadState
+
+	emitMu    sync.Mutex
+	lastEmit  time.Time
+	emitTimer *time.Timer
 }
 
 func NewApp() *App {
@@ -193,6 +197,7 @@ func NewApp() *App {
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	autostart.RefreshIfEnabled()
 	a.startTray()
 	go a.resume()
 	go func() {
@@ -251,10 +256,37 @@ func (a *App) log(msg string) {
 	a.emitState()
 }
 
+const emitMinInterval = 150 * time.Millisecond
+
 func (a *App) emitState() {
-	if a.ctx != nil {
-		runtime.EventsEmit(a.ctx, "state", a.GetState())
+	if a.ctx == nil {
+		return
 	}
+	a.emitMu.Lock()
+	elapsed := time.Since(a.lastEmit)
+	if elapsed >= emitMinInterval {
+		a.lastEmit = time.Now()
+		if a.emitTimer != nil {
+			a.emitTimer.Stop()
+			a.emitTimer = nil
+		}
+		a.emitMu.Unlock()
+		runtime.EventsEmit(a.ctx, "state", a.GetState())
+		return
+	}
+	if a.emitTimer == nil {
+		wait := emitMinInterval - elapsed
+		a.emitTimer = time.AfterFunc(wait, func() {
+			a.emitMu.Lock()
+			a.emitTimer = nil
+			a.lastEmit = time.Now()
+			a.emitMu.Unlock()
+			if a.ctx != nil {
+				runtime.EventsEmit(a.ctx, "state", a.GetState())
+			}
+		})
+	}
+	a.emitMu.Unlock()
 }
 
 func (a *App) loadConfig() {
@@ -1047,7 +1079,7 @@ func (a *App) BackupNow() error {
 		a.mu.Unlock()
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 	snap := a.idx.ToSnapshot()
 	newID, err := a.tg.BackupIndex(ctx, snap, filepath.Join(a.dataDir, "temp"), mk)
@@ -1220,6 +1252,9 @@ func (a *App) startDirectBatch(items []directItem) {
 		for _, it := range items {
 			if ctx.Err() != nil {
 				a.log("Doğrudan yükleme kullanıcı tarafından iptal edildi.")
+				if uploadedCount > 0 {
+					go func() { _ = a.BackupNow() }()
+				}
 				return
 			}
 			st, err := os.Stat(it.srcPath)
@@ -1249,6 +1284,9 @@ func (a *App) startDirectBatch(items []directItem) {
 			if err != nil {
 				if errors.Is(err, context.Canceled) {
 					a.log("Doğrudan yükleme iptal edildi.")
+					if uploadedCount > 0 {
+						go func() { _ = a.BackupNow() }()
+					}
 					return
 				}
 				a.log(fmt.Sprintf("Doğrudan yükleme hatası (%s): %v", it.remotePath, err))
@@ -1267,6 +1305,9 @@ func (a *App) startDirectBatch(items []directItem) {
 			a.emitState()
 		}
 		a.log(fmt.Sprintf("Doğrudan yükleme tamamlandı: %d yüklendi, %d zaten mevcut (atlandı).", uploadedCount, skippedCount))
+		if uploadedCount > 0 {
+			go func() { _ = a.BackupNow() }()
+		}
 	}()
 }
 

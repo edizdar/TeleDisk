@@ -545,6 +545,25 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 	idHex := hex.EncodeToString(idBytes)
 	name := index.BaseOf(p)
 
+	// Fast path for 0-byte empty files (no temp file, no Telegram upload needed)
+	if r.ContentLength == 0 {
+		oldParts, err := s.index.PutFile(p, 0, nil, nil)
+		if err != nil {
+			if s.logFn != nil {
+				s.logFn(fmt.Sprintf("İndeks yazma hatası (%s): %v", p, err))
+			}
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		s.deleteOrphans(r.Context(), oldParts)
+		if existing != nil {
+			w.WriteHeader(http.StatusNoContent)
+		} else {
+			w.WriteHeader(http.StatusCreated)
+		}
+		return
+	}
+
 	// Fast zero-temp streaming path for known Content-Length <= 1900 MB
 	if r.ContentLength > 0 && r.ContentLength <= PartSize {
 		upLabel := "yükleniyor"

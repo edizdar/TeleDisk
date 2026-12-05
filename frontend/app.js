@@ -9,6 +9,8 @@ let wizStep = 1;
 let forceApiEdit = false;
 let settingsDirty = false;
 let encDirty = false;
+let lastLang = '';
+let lastLogsText = '';
 
 const I18N = {
   tr: {
@@ -194,6 +196,7 @@ const I18N = {
 };
 
 function applyLang(lang) {
+  lastLang = lang;
   const dict = I18N[lang] || I18N.tr;
   document.documentElement.lang = lang;
   document.querySelectorAll('[data-i18n]').forEach((el) => {
@@ -251,7 +254,8 @@ function populateLetters(sel, s) {
 
 function render(s) {
   state = s;
-  applyLang(s.lang || 'tr');
+  const nextLang = s.lang || 'tr';
+  if (nextLang !== lastLang) applyLang(nextLang);
   const loggedIn = s.status === 'bagli' || s.status === 'baglandi';
   const showDashboard = loggedIn && s.wizardDone;
 
@@ -404,8 +408,12 @@ function render(s) {
   }
 
   const logEl = $('logOut');
-  logEl.textContent = (s.logs || []).join('\n');
-  logEl.scrollTop = logEl.scrollHeight;
+  const logText = (s.logs || []).join('\n');
+  if (logText !== lastLogsText) {
+    lastLogsText = logText;
+    logEl.textContent = logText;
+    logEl.scrollTop = logEl.scrollHeight;
+  }
 }
 
 // Language switch

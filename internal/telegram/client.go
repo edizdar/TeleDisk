@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gotd/td/bin"
 	"github.com/gotd/td/session"
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/auth"
@@ -116,13 +117,44 @@ func NewClient(apiID int, apiHash string, initialSession []byte, onSaveSession f
 		}
 		return nil
 	})
+	floodMW := telegram.MiddlewareFunc(func(next tg.Invoker) telegram.InvokeFunc {
+		return func(ctx context.Context, input bin.Encoder, output bin.Decoder) error {
+			var err error
+			for attempt := 0; attempt < 6; attempt++ {
+				err = next.Invoke(ctx, input, output)
+				if err == nil {
+					return nil
+				}
+				if wait, ok := tgerr.AsFloodWait(err); ok {
+					if wait > 2*time.Minute {
+						return err
+					}
+					if c.logFn != nil && wait >= 2*time.Second {
+						c.logFn(fmt.Sprintf("Telegram hız sınırı (FLOOD_WAIT): %v bekleniyor...", wait))
+					}
+					timer := time.NewTimer(wait + time.Second)
+					select {
+					case <-timer.C:
+						continue
+					case <-ctx.Done():
+						timer.Stop()
+						return ctx.Err()
+					}
+				}
+				return err
+			}
+			return err
+		}
+	})
 	c.client = telegram.NewClient(apiID, apiHash, telegram.Options{
 		SessionStorage: c.storage,
 		UpdateHandler:  dispatcher,
+		Middlewares:    []telegram.Middleware{floodMW},
+		MaxRetries:     5,
 		Device: telegram.DeviceConfig{
 			DeviceModel:   "TeleDisk",
 			SystemVersion: "Windows",
-			AppVersion:    "1.0.13",
+			AppVersion:    "1.0.14",
 		},
 	})
 	return c

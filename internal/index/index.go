@@ -90,6 +90,7 @@ func BaseOf(p string) string {
 
 type Store struct {
 	mu       sync.RWMutex
+	saveMu   sync.Mutex
 	file     string
 	nodes    map[string]*Node
 	children map[string]map[string]struct{}
@@ -185,6 +186,8 @@ func (s *Store) ToSnapshot() Snapshot {
 }
 
 func (s *Store) SaveNow() error {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
 	snap := s.ToSnapshot()
 	if err := os.MkdirAll(filepath.Dir(s.file), 0o755); err != nil {
 		return err
@@ -211,7 +214,7 @@ func (s *Store) insertLocked(n *Node) {
 	k := KeyOf(n.Path)
 	pk := KeyOf(ParentOf(n.Path))
 	if _, ok := s.nodes[pk]; !ok {
-		_, _ = s.mkdirAllLocked(ParentOf(n.Path))
+		_, _, _ = s.mkdirAllLocked(ParentOf(n.Path))
 	}
 	s.nodes[k] = n
 	if s.children[pk] == nil {
@@ -223,34 +226,34 @@ func (s *Store) insertLocked(n *Node) {
 	}
 }
 
-func (s *Store) mkdirAllLocked(p string) (*Node, error) {
+func (s *Store) mkdirAllLocked(p string) (*Node, bool, error) {
 	n := Norm(p)
 	if n == "/" {
-		return s.nodes["/"], nil
+		return s.nodes["/"], false, nil
 	}
 	if ex, ok := s.nodes[KeyOf(n)]; ok {
 		if ex.Type != "dir" {
-			return nil, ErrNotDir
+			return nil, false, ErrNotDir
 		}
-		return ex, nil
+		return ex, false, nil
 	}
-	if _, err := s.mkdirAllLocked(ParentOf(n)); err != nil {
-		return nil, err
+	if _, _, err := s.mkdirAllLocked(ParentOf(n)); err != nil {
+		return nil, false, err
 	}
 	now := time.Now().UnixMilli()
 	nd := &Node{Path: n, Type: "dir", MTime: now, CTime: now}
 	s.insertLocked(nd)
-	return nd, nil
+	return nd, true, nil
 }
 
 func (s *Store) MkdirAll(p string) error {
 	s.mu.Lock()
-	_, err := s.mkdirAllLocked(p)
-	if err == nil {
+	_, created, err := s.mkdirAllLocked(p)
+	if err == nil && created {
 		s.rev++
 	}
 	s.mu.Unlock()
-	if err == nil {
+	if err == nil && created {
 		s.notify()
 	}
 	return err
@@ -300,7 +303,7 @@ func (s *Store) Mkdir(p string) error {
 		s.mu.Unlock()
 		return ErrNotFound
 	}
-	_, err := s.mkdirAllLocked(n)
+	_, _, err := s.mkdirAllLocked(n)
 	if err == nil {
 		s.rev++
 	}
@@ -397,6 +400,10 @@ func (s *Store) Remove(p string) ([]Part, error) {
 
 func (s *Store) Move(from, to string, overwrite bool) ([]Part, error) {
 	s.mu.Lock()
+	if KeyOf(from) == "/" || KeyOf(to) == "/" {
+		s.mu.Unlock()
+		return nil, ErrPerm
+	}
 	src, ok := s.nodes[KeyOf(from)]
 	if !ok {
 		s.mu.Unlock()
@@ -465,12 +472,29 @@ func (s *Store) Move(from, to string, overwrite bool) ([]Part, error) {
 
 func (s *Store) Copy(from, to string, overwrite bool) ([]Part, error) {
 	s.mu.Lock()
+	if KeyOf(from) == "/" || KeyOf(to) == "/" {
+		s.mu.Unlock()
+		return nil, ErrPerm
+	}
 	src, ok := s.nodes[KeyOf(from)]
 	if !ok {
 		s.mu.Unlock()
 		return nil, ErrNotFound
 	}
 	dst := Norm(to)
+	if KeyOf(dst) == KeyOf(from) {
+		s.mu.Unlock()
+		return nil, nil
+	}
+	if strings.HasPrefix(KeyOf(dst)+"/", KeyOf(from)+"/") {
+		s.mu.Unlock()
+		return nil, ErrInvalid
+	}
+	parent, ok := s.nodes[KeyOf(ParentOf(dst))]
+	if !ok || parent.Type != "dir" {
+		s.mu.Unlock()
+		return nil, ErrNotFound
+	}
 	var removed []Part
 	if _, exists := s.nodes[KeyOf(dst)]; exists {
 		if !overwrite {

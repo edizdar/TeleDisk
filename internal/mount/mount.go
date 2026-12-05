@@ -7,15 +7,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
+
+var mountSeq atomic.Uint64
 
 const (
 	// Resmi rclone ve WinFsp indirme adresleri (TeleDisk.exe'yi 85 MB şişirmemek için isteğe bağlı tek tıkla indirilir)
@@ -48,6 +52,9 @@ type Mounter struct {
 	mode      string
 	cacheMode string
 	letter    string
+	rcAddr    string
+	rcPass    string
+	exitedCh  chan error
 }
 
 func NewMounter(binDir, cacheDir string, logFn func(string), onUnexpectedExit func()) *Mounter {
@@ -270,6 +277,12 @@ func (m *Mounter) mountRclone(letter string, port int, token string, cacheSizeGB
 	if _, err := os.Stat(emptyConf); err != nil {
 		_ = os.WriteFile(emptyConf, nil, 0o600)
 	}
+	rcAddr := ""
+	if ln, err := net.Listen("tcp", "127.0.0.1:0"); err == nil {
+		rcAddr = ln.Addr().String()
+		_ = ln.Close()
+	}
+	volName := fmt.Sprintf(`\\teledisk-%d-%d\TeleDisk`, port, mountSeq.Add(1))
 	args := []string{
 		"mount", ":webdav:", letter + ":",
 		"--network-mode",
@@ -294,11 +307,19 @@ func (m *Mounter) mountRclone(letter string, port int, token string, cacheSizeGB
 		"--low-level-retries=20",
 		"--transfers=2",
 		fmt.Sprintf("--cache-dir=%s", cacheDir),
-		"--volname=TeleDisk",
+		fmt.Sprintf("--volname=%s", volName),
 		"-o", "FileSystemName=TeleDisk",
 		"--log-level=NOTICE",
 		"--no-checksum",
 		fmt.Sprintf("--config=%s", emptyConf),
+	}
+	if rcAddr != "" {
+		args = append(args,
+			"--rc",
+			"--rc-addr="+rcAddr,
+			"--rc-user=teledisk",
+			"--rc-pass="+token,
+		)
 	}
 	cmd := exec.Command(m.RclonePath(), args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
@@ -312,8 +333,12 @@ func (m *Mounter) mountRclone(letter string, port int, token string, cacheSizeGB
 		}
 	}
 
+	exited := make(chan error, 1)
 	m.mu.Lock()
 	m.cmd = cmd
+	m.rcAddr = rcAddr
+	m.rcPass = token
+	m.exitedCh = exited
 	m.mu.Unlock()
 
 	var errMu sync.Mutex
@@ -327,18 +352,22 @@ func (m *Mounter) mountRclone(letter string, port int, token string, cacheSizeGB
 		sc := bufio.NewScanner(stderr)
 		for sc.Scan() {
 			line := strings.TrimSpace(sc.Text())
-			if line != "" {
-				errMu.Lock()
-				lastErr = line
-				errMu.Unlock()
-				if m.logFn != nil {
-					m.logFn("[rclone] " + line)
-				}
+			if line == "" {
+				continue
+			}
+			// Harmless WinFsp root symlink probe logged by rclone v1.76 on Windows mount startup
+			if strings.Contains(line, "symlinks not supported without the --links flag") {
+				continue
+			}
+			errMu.Lock()
+			lastErr = line
+			errMu.Unlock()
+			if m.logFn != nil {
+				m.logFn("[rclone] " + line)
 			}
 		}
 	}()
 
-	exited := make(chan error, 1)
 	go func() {
 		err := cmd.Wait()
 		exited <- err
@@ -349,6 +378,9 @@ func (m *Mounter) mountRclone(letter string, port int, token string, cacheSizeGB
 			m.mode = ""
 			m.cacheMode = ""
 			m.letter = ""
+			m.rcAddr = ""
+			m.rcPass = ""
+			m.exitedCh = nil
 		}
 		m.mu.Unlock()
 		if wasCurrent && m.onUnexpectedExit != nil {
@@ -400,10 +432,16 @@ func (m *Mounter) Unmount() error {
 	letter := m.letter
 	mode := m.mode
 	cmd := m.cmd
+	rcAddr := m.rcAddr
+	rcPass := m.rcPass
+	exitedCh := m.exitedCh
 	m.cmd = nil
 	m.mode = ""
 	m.cacheMode = ""
 	m.letter = ""
+	m.rcAddr = ""
+	m.rcPass = ""
+	m.exitedCh = nil
 	m.mu.Unlock()
 
 	if mode == "netuse" && letter != "" {
@@ -412,10 +450,36 @@ func (m *Mounter) Unmount() error {
 		_ = c.Run()
 	}
 	if cmd != nil && cmd.Process != nil {
-		_ = cmd.Process.Kill()
-		c := exec.Command("taskkill", "/PID", fmt.Sprintf("%d", cmd.Process.Pid), "/T", "/F")
-		c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-		_ = c.Run()
+		// Try graceful WinFsp unmount via rclone RC core/quit first so no kernel zombie handles remain
+		graceful := false
+		if rcAddr != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+rcAddr+"/core/quit", strings.NewReader("{}"))
+			if err == nil {
+				req.Header.Set("Content-Type", "application/json")
+				req.SetBasicAuth("teledisk", rcPass)
+				if resp, rerr := http.DefaultClient.Do(req); rerr == nil {
+					_ = resp.Body.Close()
+				}
+			}
+			cancel()
+			if exitedCh != nil {
+				select {
+				case <-exitedCh:
+					graceful = true
+				case <-time.After(4 * time.Second):
+				}
+			}
+		}
+		if !graceful {
+			if m.logFn != nil {
+				m.logFn("Uyarı: rclone zarif kapatma zaman aşımına uğradı, zorla sonlandırılıyor.")
+			}
+			_ = cmd.Process.Kill()
+			c := exec.Command("taskkill", "/PID", fmt.Sprintf("%d", cmd.Process.Pid), "/T", "/F")
+			c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+			_ = c.Run()
+		}
 	}
 	return nil
 }
