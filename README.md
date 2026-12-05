@@ -10,6 +10,10 @@
 ---
 
 <p align="center">
+  <img src="docs/screenshots/explorer-drive-1pb.png" alt="TeleDisk (T:) — 1,00 PB Windows Gezgini Görünümü">
+</p>
+
+<p align="center">
   <img src="docs/screenshots/wizard-step1-api.png" alt="TeleDisk Kurulum Sihirbazı" width="48%">
   <img src="docs/screenshots/dashboard.png" alt="TeleDisk Sürücü Paneli" width="48%">
 </p>
