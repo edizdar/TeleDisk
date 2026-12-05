@@ -60,6 +60,7 @@ type Mounter struct {
 	onUnexpectedExit func()
 
 	cmd    *exec.Cmd
+	job    *jobGuard
 	mode   string
 	letter string
 }
@@ -72,6 +73,7 @@ func NewMounter(binDir, cacheDir string, logFn func(string), onUnexpectedExit fu
 		cacheDir:         cacheDir,
 		logFn:            logFn,
 		onUnexpectedExit: onUnexpectedExit,
+		job:              newJobGuard(),
 	}
 }
 
@@ -248,7 +250,9 @@ func (m *Mounter) mountRclone(letter string, port int, token string, cacheSizeGB
 		"--vfs-read-chunk-size=16M",
 		"--vfs-read-chunk-size-limit=256M",
 		"--buffer-size=1M",
-		"--dir-cache-time=10s",
+		"--dir-cache-time=5m",
+		"--attr-timeout=1m",
+		"--vfs-fast-fingerprint",
 		"--poll-interval=0",
 		"--timeout=2h",
 		"--contimeout=30s",
@@ -266,6 +270,9 @@ func (m *Mounter) mountRclone(letter string, port int, token string, cacheSizeGB
 	stderr, _ := cmd.StderrPipe()
 	if err := cmd.Start(); err != nil {
 		return "", "", fmt.Errorf("rclone başlatılamadı: %w", err)
+	}
+	if m.job != nil && cmd.Process != nil {
+		m.job.AssignPID(cmd.Process.Pid)
 	}
 
 	m.mu.Lock()
