@@ -1,6 +1,7 @@
 package webdav
 
 import (
+	"bytes"
 	"context"
 	"crypto/cipher"
 	"crypto/rand"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,8 +26,9 @@ import (
 )
 
 const (
-	PartSize  int64 = 1900 * 1024 * 1024 // < 2 GB Telegram limit
-	FakeTotal int64 = 1 << 50            // 1 PB
+	PartSize           int64 = 1900 * 1024 * 1024 // < 2 GB Telegram limit
+	FakeTotal          int64 = 1 << 50            // 1 PB
+	memStreamThreshold int64 = 16 * 1024 * 1024   // 16 MiB in-RAM buffer for unknown-length chunked uploads
 )
 
 type StorageBackend interface {
@@ -132,6 +135,12 @@ func (s *Server) Activities() []Activity {
 	for _, a := range s.active {
 		out = append(out, *a)
 	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Started != out[j].Started {
+			return out[i].Started < out[j].Started
+		}
+		return out[i].ID < out[j].ID
+	})
 	return out
 }
 
@@ -139,7 +148,8 @@ func (s *Server) HasActiveUploads() bool {
 	s.actMu.Lock()
 	defer s.actMu.Unlock()
 	for _, a := range s.active {
-		if strings.Contains(a.Type, "yükleniyor") || strings.Contains(a.Type, "uploading") {
+		if strings.Contains(a.Type, "yükleniyor") || strings.Contains(a.Type, "uploading") ||
+			strings.Contains(a.Type, "hazırlanıyor") || strings.Contains(a.Type, "preparing") {
 			return true
 		}
 	}
@@ -185,12 +195,14 @@ func (s *Server) updateDone(a *Activity, done int64) {
 
 func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	urlPath := r.URL.Path
+	hrefPrefix := ""
 	if s.token != "" {
 		prefix := "/" + s.token
 		if r.Header.Get("Authorization") == "Bearer "+s.token {
 			// Authenticated via Bearer header (rclone)
 		} else if urlPath == prefix || strings.HasPrefix(urlPath, prefix+"/") {
 			// Authenticated via secret URL prefix (Windows net use fallback)
+			hrefPrefix = prefix
 			urlPath = strings.TrimPrefix(urlPath, prefix)
 			if urlPath == "" {
 				urlPath = "/"
@@ -210,11 +222,11 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Allow", "OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, MKCOL, MOVE, COPY, LOCK, UNLOCK")
 		w.WriteHeader(http.StatusOK)
 	case "PROPFIND":
-		s.handlePropfind(w, r, p)
+		s.handlePropfind(w, r, p, hrefPrefix)
 	case "PROPPATCH":
-		s.handleProppatch(w, r, p)
+		s.handleProppatch(w, r, p, hrefPrefix)
 	case http.MethodGet, http.MethodHead:
-		s.handleGet(w, r, p)
+		s.handleGet(w, r, p, hrefPrefix)
 	case http.MethodPut:
 		s.handlePut(w, r, p)
 	case http.MethodDelete:
@@ -277,7 +289,7 @@ func mimeOf(p string) string {
 	}
 }
 
-func (s *Server) propXML(nd *index.Node) string {
+func (s *Server) propXML(nd *index.Node, hrefPrefix string) string {
 	isDir := nd.Type == "dir"
 	mtime := time.UnixMilli(nd.MTime).UTC().Format(http.TimeFormat)
 	ctime := time.UnixMilli(nd.CTime).UTC().Format(time.RFC3339)
@@ -292,7 +304,11 @@ func (s *Server) propXML(nd *index.Node) string {
 		b.WriteString("<D:resourcetype><D:collection/></D:resourcetype>")
 		if nd.Path == "/" {
 			used := s.index.Stats().Bytes
-			fmt.Fprintf(&b, "<D:quota-used-bytes>%d</D:quota-used-bytes><D:quota-available-bytes>%d</D:quota-available-bytes>", used, FakeTotal-used)
+			avail := FakeTotal - used
+			if avail < 0 {
+				avail = 0
+			}
+			fmt.Fprintf(&b, "<D:quota-used-bytes>%d</D:quota-used-bytes><D:quota-available-bytes>%d</D:quota-available-bytes>", used, avail)
 		}
 	} else {
 		var ids []string
@@ -304,10 +320,10 @@ func (s *Server) propXML(nd *index.Node) string {
 	}
 	b.WriteString("<D:supportedlock><D:lockentry><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockentry></D:supportedlock>")
 	return fmt.Sprintf("<D:response><D:href>%s</D:href><D:propstat><D:prop>%s</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>",
-		xmlEscaper.Replace(hrefOf(nd.Path, isDir)), b.String())
+		xmlEscaper.Replace(hrefPrefix+hrefOf(nd.Path, isDir)), b.String())
 }
 
-func (s *Server) handlePropfind(w http.ResponseWriter, r *http.Request, p string) {
+func (s *Server) handlePropfind(w http.ResponseWriter, r *http.Request, p, hrefPrefix string) {
 	_, _ = io.Copy(io.Discard, r.Body)
 	nd := s.index.Get(p)
 	if nd == nil {
@@ -320,11 +336,11 @@ func (s *Server) handlePropfind(w http.ResponseWriter, r *http.Request, p string
 	}
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:">`)
-	b.WriteString(s.propXML(nd))
+	b.WriteString(s.propXML(nd, hrefPrefix))
 	if depth > 0 && nd.Type == "dir" {
 		for _, c := range s.index.List(p) {
 			cc := c
-			b.WriteString(s.propXML(&cc))
+			b.WriteString(s.propXML(&cc, hrefPrefix))
 		}
 	}
 	b.WriteString("</D:multistatus>")
@@ -335,8 +351,8 @@ func (s *Server) handlePropfind(w http.ResponseWriter, r *http.Request, p string
 
 var propNameRe = regexp.MustCompile(`<(?:[\w-]+:)?(Win32\w+|getlastmodified|[\w-]+)\s*(?:xmlns[^>]*)?>`)
 
-func (s *Server) handleProppatch(w http.ResponseWriter, r *http.Request, p string) {
-	body, _ := io.ReadAll(r.Body)
+func (s *Server) handleProppatch(w http.ResponseWriter, r *http.Request, p, hrefPrefix string) {
+	body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	nd := s.index.Get(p)
 	if nd == nil {
 		w.WriteHeader(http.StatusNotFound)
@@ -353,7 +369,7 @@ func (s *Server) handleProppatch(w http.ResponseWriter, r *http.Request, p strin
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
 	w.WriteHeader(http.StatusMultiStatus)
 	fmt.Fprintf(w, `<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:"><D:response><D:href>%s</D:href><D:propstat><D:prop>%s</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>`,
-		xmlEscaper.Replace(hrefOf(nd.Path, nd.Type == "dir")), props.String())
+		xmlEscaper.Replace(hrefPrefix+hrefOf(nd.Path, nd.Type == "dir")), props.String())
 }
 
 type decryptWriter struct {
@@ -375,7 +391,7 @@ func (d *decryptWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func (s *Server) handleGet(w http.ResponseWriter, r *http.Request, p string) {
+func (s *Server) handleGet(w http.ResponseWriter, r *http.Request, p, hrefPrefix string) {
 	nd := s.index.Get(p)
 	if nd == nil {
 		w.WriteHeader(http.StatusNotFound)
@@ -389,7 +405,7 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request, p string) {
 		}
 		fmt.Fprintf(w, "<!doctype html><meta charset='utf-8'><h3>%s</h3><ul>", xmlEscaper.Replace(nd.Path))
 		for _, c := range s.index.List(p) {
-			fmt.Fprintf(w, `<li><a href="%s">%s</a></li>`, xmlEscaper.Replace(hrefOf(c.Path, c.Type == "dir")), xmlEscaper.Replace(index.BaseOf(c.Path)))
+			fmt.Fprintf(w, `<li><a href="%s">%s</a></li>`, xmlEscaper.Replace(hrefPrefix+hrefOf(c.Path, c.Type == "dir")), xmlEscaper.Replace(index.BaseOf(c.Path)))
 		}
 		_, _ = w.Write([]byte("</ul>"))
 		return
@@ -590,6 +606,7 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 		}
 		oldParts, err := s.index.PutFile(p, sz, []index.Part{{MsgID: msgID, Size: sz}}, encMeta)
 		if err != nil {
+			_ = s.storage.DeleteMessages(context.Background(), []int{msgID})
 			if s.logFn != nil {
 				s.logFn(fmt.Sprintf("İndeks yazma hatası (%s): %v", p, err))
 			}
@@ -605,40 +622,162 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 		return
 	}
 
-	var tempFiles []string
-	cleanup := func() {
-		for _, f := range tempFiles {
-			_ = os.Remove(f)
+	// Unknown-length chunked PUT (e.g. rclone PutStream in minimal mode):
+	// Buffer up to 16 MiB in RAM so small files (photos, docs) upload with 0 disk temp files.
+	var bodySrc io.Reader = r.Body
+	if r.ContentLength < 0 {
+		var memBuf bytes.Buffer
+		n, readErr := io.Copy(&memBuf, io.LimitReader(r.Body, memStreamThreshold+1))
+		if readErr != nil {
+			if s.logFn != nil {
+				s.logFn(fmt.Sprintf("Akış okuma hatası (%s): %v", p, readErr))
+			}
+			http.Error(w, readErr.Error(), http.StatusInternalServerError)
+			return
 		}
+		if n == 0 {
+			oldParts, err := s.index.PutFile(p, 0, nil, nil)
+			if err != nil {
+				if s.logFn != nil {
+					s.logFn(fmt.Sprintf("İndeks yazma hatası (%s): %v", p, err))
+				}
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			s.deleteOrphans(r.Context(), oldParts)
+			if existing != nil {
+				w.WriteHeader(http.StatusNoContent)
+			} else {
+				w.WriteHeader(http.StatusCreated)
+			}
+			return
+		}
+		if n <= memStreamThreshold {
+			data := memBuf.Bytes()
+			upLabel := "yükleniyor"
+			partName := name
+			caption := fmt.Sprintf("📁 %s", p)
+			if encStream != nil {
+				encStream.XORKeyStream(data, data)
+				upLabel = "şifreli yükleniyor"
+				partName = fmt.Sprintf("td_%s_p001.enc", idHex)
+				caption = "🔒 TeleDisk AES-256"
+			}
+			tUp := s.track(upLabel, name, n)
+			msgID, sz, err := s.storage.UploadStream(r.Context(), bytes.NewReader(data), n, partName, caption, func(done int64) {
+				s.updateDone(tUp, done)
+			})
+			s.untrack(tUp)
+			if err != nil {
+				if s.logFn != nil {
+					s.logFn(fmt.Sprintf("Yükleme hatası (%s): %v", p, err))
+				}
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			oldParts, err := s.index.PutFile(p, sz, []index.Part{{MsgID: msgID, Size: sz}}, encMeta)
+			if err != nil {
+				_ = s.storage.DeleteMessages(context.Background(), []int{msgID})
+				if s.logFn != nil {
+					s.logFn(fmt.Sprintf("İndeks yazma hatası (%s): %v", p, err))
+				}
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			s.deleteOrphans(r.Context(), oldParts)
+			if existing != nil {
+				w.WriteHeader(http.StatusNoContent)
+			} else {
+				w.WriteHeader(http.StatusCreated)
+			}
+			return
+		}
+		bodySrc = io.MultiReader(&memBuf, r.Body)
 	}
 
-	tRecv := s.track("hazırlanıyor", index.BaseOf(p), r.ContentLength)
-	var total int64
-	buf := make([]byte, 256*1024)
-	var curFile *os.File
-	var curSize int64
-
-	openNext := func() error {
-		if curFile != nil {
-			_ = curFile.Close()
+	// Large (>16 MiB chunked or >1900 MiB known-length) part-by-part upload:
+	// Keeps at most ONE part (<= 1900 MiB) on disk at a time and deletes each part immediately after upload.
+	var parts []index.Part
+	rollbackParts := func() {
+		if len(parts) == 0 {
+			return
 		}
+		var ids []int
+		for _, pt := range parts {
+			ids = append(ids, pt.MsgID)
+		}
+		_ = s.storage.DeleteMessages(context.Background(), ids)
+	}
+
+	upLabel := "yükleniyor"
+	if encMeta != nil {
+		upLabel = "şifreli yükleniyor"
+	}
+	tUp := s.track(upLabel, name, r.ContentLength)
+	defer s.untrack(tUp)
+
+	var total int64
+	var sent int64
+	buf := make([]byte, 256*1024)
+	partIdx := 0
+
+	uploadPartFile := func(fn string, partLen int64) error {
+		defer os.Remove(fn)
+		partIdx++
+		var partName, caption string
+		if encMeta != nil {
+			partName = fmt.Sprintf("td_%s_p%03d.enc", idHex, partIdx)
+			caption = fmt.Sprintf("🔒 TeleDisk AES-256 (%d)", partIdx)
+		} else {
+			partName = fmt.Sprintf("%s.part%03d", name, partIdx)
+			if partIdx == 1 && partLen < PartSize {
+				partName = name
+			}
+			caption = fmt.Sprintf("📁 %s", p)
+		}
+		baseSent := sent
+		msgID, sz, err := s.storage.UploadFile(r.Context(), fn, partName, caption, func(done int64) {
+			s.updateDone(tUp, baseSent+done)
+		})
+		if err != nil {
+			return err
+		}
+		sent += sz
+		parts = append(parts, index.Part{MsgID: msgID, Size: sz})
+		return nil
+	}
+
+	var curFile *os.File
+	var curPath string
+	var curSize int64
+	openPart := func() error {
 		tmpDir := s.getTempDir()
 		if err := os.MkdirAll(tmpDir, 0o755); err != nil {
 			return err
 		}
-		fn := filepath.Join(tmpDir, fmt.Sprintf("%s.%d.part", idHex, len(tempFiles)))
+		fn := filepath.Join(tmpDir, fmt.Sprintf("%s.%d.part", idHex, partIdx))
 		f, err := os.Create(fn)
 		if err != nil {
 			return err
 		}
-		tempFiles = append(tempFiles, fn)
 		curFile = f
+		curPath = fn
 		curSize = 0
 		return nil
 	}
+	cleanupCur := func() {
+		if curFile != nil {
+			_ = curFile.Close()
+			curFile = nil
+		}
+		if curPath != "" {
+			_ = os.Remove(curPath)
+			curPath = ""
+		}
+	}
 
 	for {
-		n, readErr := r.Body.Read(buf)
+		n, readErr := bodySrc.Read(buf)
 		if n > 0 {
 			chunk := buf[:n]
 			if encStream != nil {
@@ -647,12 +786,11 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 			off := 0
 			for off < len(chunk) {
 				if curFile == nil {
-					if err := openNext(); err != nil {
+					if err := openPart(); err != nil {
 						if s.logFn != nil {
 							s.logFn(fmt.Sprintf("Yükleme hatası (%s): %v", p, err))
 						}
-						s.untrack(tRecv)
-						cleanup()
+						rollbackParts()
 						http.Error(w, err.Error(), http.StatusInternalServerError)
 						return
 					}
@@ -662,9 +800,8 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 					if s.logFn != nil {
 						s.logFn(fmt.Sprintf("Geçici yazma hatası (%s): %v", p, err))
 					}
-					_ = curFile.Close()
-					s.untrack(tRecv)
-					cleanup()
+					cleanupCur()
+					rollbackParts()
 					http.Error(w, err.Error(), http.StatusInternalServerError)
 					return
 				}
@@ -673,10 +810,20 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 				off += take
 				if curSize >= PartSize {
 					_ = curFile.Close()
+					fn, flen := curPath, curSize
 					curFile = nil
+					curPath = ""
+					curSize = 0
+					if err := uploadPartFile(fn, flen); err != nil {
+						if s.logFn != nil {
+							s.logFn(fmt.Sprintf("Yükleme hatası (%s): %v", p, err))
+						}
+						rollbackParts()
+						http.Error(w, err.Error(), http.StatusInternalServerError)
+						return
+					}
 				}
 			}
-			s.updateDone(tRecv, total)
 		}
 		if readErr == io.EOF {
 			break
@@ -685,73 +832,41 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 			if s.logFn != nil {
 				s.logFn(fmt.Sprintf("Akış okuma hatası (%s): %v", p, readErr))
 			}
-			if curFile != nil {
-				_ = curFile.Close()
-			}
-			s.untrack(tRecv)
-			cleanup()
+			cleanupCur()
+			rollbackParts()
 			http.Error(w, readErr.Error(), http.StatusInternalServerError)
 			return
 		}
 	}
 	if curFile != nil {
 		_ = curFile.Close()
-	}
-	s.untrack(tRecv)
-	defer cleanup()
-
-	upLabel := "yükleniyor"
-	if encMeta != nil {
-		upLabel = "şifreli yükleniyor"
-	}
-	tUp := s.track(upLabel, name, total)
-	defer s.untrack(tUp)
-
-	var parts []index.Part
-	var sent int64
-	for i, fn := range tempFiles {
-		st, err := os.Stat(fn)
-		if err != nil || st.Size() == 0 {
-			continue
-		}
-		var partName, caption string
-		if encMeta != nil {
-			partName = fmt.Sprintf("td_%s_p%03d.enc", idHex, i+1)
-			caption = "🔒 TeleDisk AES-256"
-			if len(tempFiles) > 1 {
-				caption = fmt.Sprintf("🔒 TeleDisk AES-256 (%d/%d)", i+1, len(tempFiles))
+		fn, flen := curPath, curSize
+		curFile = nil
+		curPath = ""
+		curSize = 0
+		if flen > 0 {
+			if err := uploadPartFile(fn, flen); err != nil {
+				if s.logFn != nil {
+					s.logFn(fmt.Sprintf("Yükleme hatası (%s): %v", p, err))
+				}
+				rollbackParts()
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
 			}
 		} else {
-			partName = name
-			if len(tempFiles) > 1 {
-				partName = fmt.Sprintf("%s.part%03d", name, i+1)
-			}
-			caption = fmt.Sprintf("📁 %s", p)
+			_ = os.Remove(fn)
 		}
-		baseSent := sent
-		msgID, sz, err := s.storage.UploadFile(r.Context(), fn, partName, caption, func(done int64) {
-			s.updateDone(tUp, baseSent+done)
-		})
-		if err != nil {
-			if s.logFn != nil {
-				s.logFn(fmt.Sprintf("Yükleme hatası (%s): %v", p, err))
-			}
-			var rollback []int
-			for _, pt := range parts {
-				rollback = append(rollback, pt.MsgID)
-			}
-			if len(rollback) > 0 {
-				_ = s.storage.DeleteMessages(context.Background(), rollback)
-			}
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		sent += sz
-		parts = append(parts, index.Part{MsgID: msgID, Size: sz})
 	}
 
+	if total == 0 {
+		encMeta = nil
+	}
 	oldParts, err := s.index.PutFile(p, total, parts, encMeta)
 	if err != nil {
+		rollbackParts()
+		if s.logFn != nil {
+			s.logFn(fmt.Sprintf("İndeks yazma hatası (%s): %v", p, err))
+		}
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -876,7 +991,7 @@ func writeIdxErr(w http.ResponseWriter, err error) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	case errors.Is(err, index.ErrNotDir):
 		w.WriteHeader(http.StatusConflict)
-	case errors.Is(err, index.ErrPerm):
+	case errors.Is(err, index.ErrPerm), errors.Is(err, index.ErrInvalid):
 		w.WriteHeader(http.StatusForbidden)
 	default:
 		http.Error(w, err.Error(), http.StatusInternalServerError)

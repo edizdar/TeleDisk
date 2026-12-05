@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	AppVersion       = "1.0.14"
+	AppVersion       = "1.0.15"
 	GitHubReleaseAPI = "https://api.github.com/repos/edizdar/TeleDisk/releases/latest"
 )
 
@@ -144,12 +144,14 @@ type App struct {
 	qrCancel context.CancelFunc
 	logs     []string
 
-	backupTimer  *time.Timer
-	backingUp    bool
-	quitting     bool
-	updateInfo   *UpdateInfo
-	directCancel context.CancelFunc
-	directState  *DirectUploadState
+	backupTimer      *time.Timer
+	backingUp        bool
+	quitting         bool
+	updateInfo       *UpdateInfo
+	directCancel     context.CancelFunc
+	directState      *DirectUploadState
+	pickingDirect    bool
+	pendingIndexSalt string
 
 	emitMu    sync.Mutex
 	lastEmit  time.Time
@@ -228,16 +230,38 @@ func (a *App) QuitFromTray() {
 
 func (a *App) shutdown(_ context.Context) {
 	a.CancelDirectUpload()
+	a.mu.Lock()
+	if a.qrCancel != nil {
+		a.qrCancel()
+		a.qrCancel = nil
+	}
+	if a.backupTimer != nil {
+		a.backupTimer.Stop()
+		a.backupTimer = nil
+	}
+	srv := a.srv
+	tg := a.tg
+	a.srv = nil
+	a.tg = nil
+	a.mu.Unlock()
+
+	a.emitMu.Lock()
+	if a.emitTimer != nil {
+		a.emitTimer.Stop()
+		a.emitTimer = nil
+	}
+	a.emitMu.Unlock()
+
 	a.stopTray()
 	_ = a.mounter.Unmount()
-	if a.srv != nil {
-		_ = a.srv.Close()
+	if srv != nil {
+		_ = srv.Close()
 	}
 	if a.idx != nil {
 		_ = a.idx.SaveNow()
 	}
-	if a.tg != nil {
-		a.tg.Disconnect()
+	if tg != nil {
+		tg.Disconnect()
 	}
 }
 
@@ -461,9 +485,8 @@ func (a *App) newTGClient(useSavedSession bool) (*telegram.Client, error) {
 		a.mu.Unlock()
 		return nil, errors.New("önce Telegram API bilgilerini girin")
 	}
-	if a.tg != nil {
-		a.tg.Disconnect()
-	}
+	oldTG := a.tg
+	a.tg = nil
 	var initial []byte
 	if useSavedSession {
 		initial = append([]byte(nil), a.cfg.sessionData...)
@@ -472,6 +495,10 @@ func (a *App) newTGClient(useSavedSession bool) (*telegram.Client, error) {
 	apiHash := a.cfg.apiHash
 	a.mu.Unlock()
 
+	if oldTG != nil {
+		oldTG.Disconnect()
+	}
+
 	client := telegram.NewClient(apiID, apiHash, initial, func(sess []byte) {
 		a.mu.Lock()
 		a.cfg.sessionData = sess
@@ -479,15 +506,15 @@ func (a *App) newTGClient(useSavedSession bool) (*telegram.Client, error) {
 		a.mu.Unlock()
 	}, a.log)
 
-	a.mu.Lock()
-	a.tg = client
-	a.mu.Unlock()
-
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	if err := client.Connect(ctx); err != nil {
 		return nil, err
 	}
+
+	a.mu.Lock()
+	a.tg = client
+	a.mu.Unlock()
 	return client, nil
 }
 
@@ -508,13 +535,29 @@ func (a *App) resume() {
 		a.mu.Lock()
 		a.status = "bagli-degil"
 		a.mu.Unlock()
-		a.log("Bağlantı hatası: " + err.Error())
+		a.log("Bağlantı hatası (oturumunuz korundu): " + err.Error())
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	ok, err := client.IsAuthorized(ctx)
-	if err != nil || !ok {
+	if err != nil {
+		if telegram.IsPermanentAuthError(err) {
+			a.mu.Lock()
+			a.cfg.sessionData = nil
+			a.saveConfigLocked()
+			a.status = "bagli-degil"
+			a.mu.Unlock()
+			a.log("Telegram oturumu geçersiz. Lütfen tekrar giriş yapın.")
+			return
+		}
+		a.mu.Lock()
+		a.status = "bagli-degil"
+		a.mu.Unlock()
+		a.log("Telegram bağlantısı kurulamadı (ağ hatası — oturumunuz korundu): " + err.Error())
+		return
+	}
+	if !ok {
 		a.mu.Lock()
 		a.cfg.sessionData = nil
 		a.saveConfigLocked()
@@ -600,6 +643,20 @@ func (a *App) CancelQR() {
 	}
 	a.qr = nil
 	if a.status == "qr-bekleniyor" {
+		a.status = "bagli-degil"
+	}
+	a.mu.Unlock()
+	a.emitState()
+}
+
+func (a *App) ResetLogin() {
+	a.mu.Lock()
+	if a.qrCancel != nil {
+		a.qrCancel()
+		a.qrCancel = nil
+	}
+	a.qr = nil
+	if a.status == "qr-bekleniyor" || a.status == "kod-bekleniyor" || a.status == "sifre-bekleniyor" {
 		a.status = "bagli-degil"
 	}
 	a.mu.Unlock()
@@ -729,9 +786,20 @@ func (a *App) loadIndex(ctx context.Context, fresh bool) {
 		known = a.cfg.LastBackupMsgID
 	}
 	mk := a.masterKey
+	tgClient := a.tg
 	a.mu.Unlock()
+	if tgClient == nil {
+		return
+	}
 
-	msgID, snap, same, err := a.tg.FindLatestIndex(ctx, known, mk)
+	msgID, snap, encSalt, same, err := tgClient.FindLatestIndex(ctx, known, mk)
+	if encSalt != "" {
+		a.mu.Lock()
+		if a.cfg.EncSalt == "" {
+			a.pendingIndexSalt = encSalt
+		}
+		a.mu.Unlock()
+	}
 	if err != nil {
 		a.log("Telegram indeks yedeği okunamadı: " + err.Error())
 		return
@@ -785,45 +853,62 @@ func (a *App) startServer() error {
 
 func (a *App) ConfigureEncryption(enabled bool, passphrase string) error {
 	a.mu.Lock()
-	defer a.mu.Unlock()
+	needRestoreIndex := false
 	if enabled {
 		if passphrase != "" {
 			if len(passphrase) < 6 {
+				a.mu.Unlock()
 				return errors.New("şifreleme parolası en az 6 karakter olmalıdır")
 			}
 			salt := a.cfg.EncSalt
+			if salt == "" && a.pendingIndexSalt != "" {
+				salt = a.pendingIndexSalt
+			}
 			if salt == "" {
 				var err error
 				salt, err = crypto.GenerateSaltHex(16)
 				if err != nil {
+					a.mu.Unlock()
 					return err
 				}
 			}
 			mk, err := crypto.DeriveMasterKey(passphrase, salt)
 			if err != nil {
+				a.mu.Unlock()
 				return err
 			}
 			fp := crypto.KeyFingerprint(mk)
 			if a.cfg.EncFingerprint != "" && a.cfg.EncFingerprint != fp {
+				a.mu.Unlock()
 				return errors.New("girilen parola mevcut şifreli dosyalarınızın anahtarıyla eşleşmiyor")
 			}
 			a.cfg.EncSalt = salt
 			a.cfg.EncFingerprint = fp
 			a.cfg.encPassphrase = passphrase
 			a.masterKey = mk
+			a.pendingIndexSalt = ""
+			needRestoreIndex = a.tg != nil && a.idx.Rev() == 0
 		}
 		if len(a.masterKey) != 32 {
+			a.mu.Unlock()
 			return errors.New("şifrelemeyi açmak için bir parola belirleyin")
 		}
 		a.cfg.EncEnabled = true
 		a.saveConfigLocked()
-		go a.log("AES-256-CTR uçtan uca şifreleme AKTİF.")
+		a.mu.Unlock()
+		a.log("AES-256-CTR uçtan uca şifreleme AKTİF.")
+		if needRestoreIndex {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			a.loadIndex(ctx, false)
+			cancel()
+		}
 	} else {
 		a.cfg.EncEnabled = false
 		a.saveConfigLocked()
-		go a.log("Yeni yüklemeler için şifreleme kapatıldı.")
+		a.mu.Unlock()
+		a.log("Yeni yüklemeler için şifreleme kapatıldı.")
 	}
-	go a.emitState()
+	a.emitState()
 	return nil
 }
 
@@ -918,7 +1003,9 @@ func (a *App) SaveSettings(autoMount bool, autoStart bool, cacheSizeGB int, cach
 	}
 	cacheDir = strings.TrimSpace(cacheDir)
 	a.mu.Lock()
-	modeChanged := a.cfg.CacheMode != cacheMode || (cacheDir != "" && a.cfg.CacheDir != cacheDir)
+	mountChanged := a.cfg.CacheMode != cacheMode ||
+		a.cfg.CacheSizeGB != cacheSizeGB ||
+		(cacheDir != "" && a.cfg.CacheDir != cacheDir)
 	a.cfg.AutoMount = autoMount
 	a.cfg.CacheSizeGB = cacheSizeGB
 	a.cfg.CacheMode = cacheMode
@@ -930,9 +1017,29 @@ func (a *App) SaveSettings(autoMount bool, autoStart bool, cacheSizeGB int, cach
 		}
 	}
 	a.saveConfigLocked()
+	busyDirect := a.directState != nil && a.directState.Active
+	srv := a.srv
 	a.mu.Unlock()
-	if modeChanged {
-		a.log(fmt.Sprintf("Ayarlar kaydedildi (Yazma Modu: %s). Değişikliğin aktif olması için sürücüyü ayırıp tekrar bağlayın.", cacheMode))
+
+	if mountChanged {
+		mountedLetter, _ := a.mounter.Status()
+		if mountedLetter != "" {
+			if busyDirect || (srv != nil && srv.HasActiveUploads()) {
+				a.log(fmt.Sprintf("Ayarlar kaydedildi (Yazma Modu: %s). Aktif yükleme bittiğinde sürücüyü ayırıp tekrar bağlayın.", cacheMode))
+			} else {
+				_ = a.Unmount()
+				for i := 0; i < 10 && mount.DriveExists(mountedLetter); i++ {
+					time.Sleep(200 * time.Millisecond)
+				}
+				if _, err := a.Mount(mountedLetter); err != nil {
+					a.log("Ayarlar kaydedildi ancak sürücü yeniden bağlanamadı: " + err.Error())
+				} else {
+					a.log(fmt.Sprintf("Ayarlar kaydedildi ve %s: sürücüsü yeni ayarlarla (%s) yeniden bağlandı.", mountedLetter, cacheMode))
+				}
+			}
+		} else {
+			a.log(fmt.Sprintf("Ayarlar kaydedildi (Yazma Modu: %s).", cacheMode))
+		}
 	}
 	a.emitState()
 	return nil
@@ -978,6 +1085,9 @@ func (a *App) ClearCache() error {
 
 	a.log("Yerel önbellek temizlendi.")
 	if mountedLetter != "" {
+		for i := 0; i < 10 && mount.DriveExists(mountedLetter); i++ {
+			time.Sleep(200 * time.Millisecond)
+		}
 		if _, err := a.Mount(mountedLetter); err != nil {
 			a.log("Önbellek temizlendi ancak sürücü yeniden bağlanamadı: " + err.Error())
 		}
@@ -1071,6 +1181,8 @@ func (a *App) BackupNow() error {
 	a.backingUp = true
 	oldID := a.cfg.LastBackupMsgID
 	mk := a.masterKey
+	encSalt := a.cfg.EncSalt
+	tgClient := a.tg
 	a.mu.Unlock()
 
 	defer func() {
@@ -1082,7 +1194,7 @@ func (a *App) BackupNow() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 	snap := a.idx.ToSnapshot()
-	newID, err := a.tg.BackupIndex(ctx, snap, filepath.Join(a.dataDir, "temp"), mk)
+	newID, err := tgClient.BackupIndex(ctx, snap, encSalt, mk)
 	if err != nil {
 		a.log("İndeks yedekleme hatası: " + err.Error())
 		return err
@@ -1092,30 +1204,47 @@ func (a *App) BackupNow() error {
 	a.saveConfigLocked()
 	a.mu.Unlock()
 	if oldID != 0 && oldID != newID {
-		_ = a.tg.DeleteMessages(ctx, []int{oldID})
+		_ = tgClient.DeleteMessages(ctx, []int{oldID})
 	}
 	a.log(fmt.Sprintf("İndeks Telegram'a yedeklendi (rev %d).", snap.Rev))
 	return nil
 }
 
 func (a *App) Logout() error {
-	_ = a.mounter.Unmount()
-	if a.srv != nil {
-		_ = a.srv.Close()
-		a.srv = nil
+	a.CancelDirectUpload()
+	a.mu.Lock()
+	if a.backupTimer != nil {
+		a.backupTimer.Stop()
+		a.backupTimer = nil
 	}
-	if a.tg != nil {
+	srv := a.srv
+	tg := a.tg
+	a.srv = nil
+	a.tg = nil
+	a.mu.Unlock()
+
+	_ = a.mounter.Unmount()
+	if srv != nil {
+		_ = srv.Close()
+	}
+	if tg != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		_ = a.tg.Logout(ctx)
+		_ = tg.Logout(ctx)
 		cancel()
-		a.tg.Disconnect()
-		a.tg = nil
+		tg.Disconnect()
 	}
 	a.mu.Lock()
 	a.cfg.sessionData = nil
 	a.cfg.Channel = nil
 	a.cfg.LastBackupMsgID = 0
 	a.cfg.WizardDone = false
+	a.cfg.EncEnabled = false
+	a.cfg.EncSalt = ""
+	a.cfg.EncFingerprint = ""
+	a.cfg.EncPassphraseEnc = ""
+	a.cfg.encPassphrase = ""
+	a.masterKey = nil
+	a.pendingIndexSalt = ""
 	a.saveConfigLocked()
 	a.user = nil
 	a.status = "bagli-degil"
@@ -1148,11 +1277,17 @@ func (a *App) UploadFiles(remoteDir string) error {
 		a.mu.Unlock()
 		return errors.New("önce Telegram hesabınıza bağlanın")
 	}
-	if a.directState != nil && a.directState.Active {
+	if a.pickingDirect || (a.directState != nil && a.directState.Active) {
 		a.mu.Unlock()
 		return errors.New("zaten devam eden bir doğrudan yükleme var")
 	}
+	a.pickingDirect = true
 	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		a.pickingDirect = false
+		a.mu.Unlock()
+	}()
 
 	files, err := runtime.OpenMultipleFilesDialog(a.ctx, runtime.OpenDialogOptions{
 		Title: "Telegram'a Yüklenecek Dosyaları Seçin / Select Files to Upload",
@@ -1179,11 +1314,17 @@ func (a *App) UploadFolder(remoteDir string) error {
 		a.mu.Unlock()
 		return errors.New("önce Telegram hesabınıza bağlanın")
 	}
-	if a.directState != nil && a.directState.Active {
+	if a.pickingDirect || (a.directState != nil && a.directState.Active) {
 		a.mu.Unlock()
 		return errors.New("zaten devam eden bir doğrudan yükleme var")
 	}
+	a.pickingDirect = true
 	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		a.pickingDirect = false
+		a.mu.Unlock()
+	}()
 
 	dir, err := runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
 		Title: "Telegram'a Yüklenecek Klasörü Seçin / Select Folder to Upload",
@@ -1195,7 +1336,7 @@ func (a *App) UploadFolder(remoteDir string) error {
 	baseDir := index.Norm(remoteDir)
 	var items []directItem
 	err = filepath.WalkDir(dir, func(p string, d fs.DirEntry, werr error) error {
-		if werr != nil || d.IsDir() {
+		if werr != nil || d.IsDir() || d.Type()&os.ModeSymlink != 0 {
 			return nil
 		}
 		rel, rerr := filepath.Rel(dir, p)
@@ -1228,6 +1369,11 @@ func (a *App) CancelDirectUpload() {
 func (a *App) startDirectBatch(items []directItem) {
 	ctx, cancel := context.WithCancel(context.Background())
 	a.mu.Lock()
+	if a.directState != nil && a.directState.Active {
+		a.mu.Unlock()
+		cancel()
+		return
+	}
 	a.directCancel = cancel
 	a.directState = &DirectUploadState{
 		Active:     true,
@@ -1339,6 +1485,9 @@ func (a *App) streamDirectFile(ctx context.Context, srcPath, remotePath string, 
 	mk := a.masterKey
 	tgClient := a.tg
 	a.mu.Unlock()
+	if tgClient == nil {
+		return false, errors.New("Telegram bağlantısı kesildi")
+	}
 
 	var encMeta *crypto.FileEncMeta
 	if encEnabled {

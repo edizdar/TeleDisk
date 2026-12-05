@@ -229,3 +229,79 @@ func TestWebDAVChunkedPutStream(t *testing.T) {
 		t.Fatalf("chunked GET mismatch (status %d, len %d vs %d)", getResp.StatusCode, len(got), len(payload))
 	}
 }
+
+func TestWebDAVZeroByteAndURLPrefixAuth(t *testing.T) {
+	dir := t.TempDir()
+	idx := index.NewStore(filepath.Join(dir, "index.json"), nil)
+	salt, _ := crypto.GenerateSaltHex(16)
+	mk, _ := crypto.DeriveMasterKey("prefix-test-key", salt)
+	store := &mockStorage{
+		next: 300,
+		blobs: make(map[int]struct {
+			name string
+			data []byte
+		}),
+	}
+	token := "urlprefixtok999"
+	srv := NewServer(idx, store, filepath.Join(dir, "tmp"), token, nil, nil, func() EncryptionState {
+		return EncryptionState{Enabled: true, MasterKey: mk}
+	})
+	port, err := srv.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	base := fmt.Sprintf("http://127.0.0.1:%d/%s", port, token)
+
+	// 1. 0-byte known-length PUT
+	req0, _ := http.NewRequest(http.MethodPut, base+"/empty0.txt", nil)
+	req0.ContentLength = 0
+	resp, err := http.DefaultClient.Do(req0)
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("0-byte PUT failed: err=%v status=%d", err, resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+	if nd := idx.Get("/empty0.txt"); nd == nil || nd.Size != 0 || nd.Enc != nil {
+		t.Fatalf("expected 0-byte node with nil Enc, got %#v", nd)
+	}
+
+	// 2. 0-byte chunked PUT (ContentLength = -1)
+	pr, pw := io.Pipe()
+	_ = pw.Close()
+	reqC, _ := http.NewRequest(http.MethodPut, base+"/emptyChunk.txt", pr)
+	reqC.ContentLength = -1
+	resp, err = http.DefaultClient.Do(reqC)
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("0-byte chunked PUT failed: err=%v status=%d", err, resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+	if nd := idx.Get("/emptyChunk.txt"); nd == nil || nd.Size != 0 || nd.Enc != nil {
+		t.Fatalf("expected 0-byte chunked node with nil Enc, got %#v", nd)
+	}
+
+	// 3. PROPFIND with URL-prefix auth must emit /<token>/... hrefs
+	pfReq, _ := http.NewRequest("PROPFIND", base+"/", nil)
+	resp, err = http.DefaultClient.Do(pfReq)
+	if err != nil || resp.StatusCode != http.StatusMultiStatus {
+		t.Fatalf("PROPFIND failed: err=%v status=%d", err, resp.StatusCode)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	wantHref := fmt.Sprintf("<D:href>/%s/empty0.txt</D:href>", token)
+	if !strings.Contains(string(body), wantHref) {
+		t.Fatalf("PROPFIND missing token-prefixed href %q in: %s", wantHref, string(body))
+	}
+
+	// 4. MOVE with URL-prefix Destination
+	mvReq, _ := http.NewRequest("MOVE", base+"/empty0.txt", nil)
+	mvReq.Header.Set("Destination", base+"/renamed.txt")
+	resp, err = http.DefaultClient.Do(mvReq)
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("MOVE with URL-prefix failed: err=%v status=%d", err, resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+	if idx.Get("/renamed.txt") == nil || idx.Get("/empty0.txt") != nil {
+		t.Fatalf("MOVE did not rename node cleanly")
+	}
+}

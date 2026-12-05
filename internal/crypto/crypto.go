@@ -132,12 +132,19 @@ func NewCTRStreamAt(masterKey []byte, meta *FileEncMeta, byteOffset int64) (ciph
 type encryptedIndexEnvelope struct {
 	Format string `json:"format"`
 	Alg    string `json:"alg"`
+	Salt   string `json:"salt,omitempty"`
 	IV     string `json:"iv"`
 	Data   string `json:"data"`
 }
 
 // EncryptIndexJSON encrypts the index JSON with AES-256-GCM.
 func EncryptIndexJSON(v any, masterKey []byte) ([]byte, error) {
+	return EncryptIndexJSONWithSalt(v, masterKey, "")
+}
+
+// EncryptIndexJSONWithSalt encrypts the index JSON with AES-256-GCM and embeds
+// the public key-derivation salt in the outer envelope for multi-device recovery.
+func EncryptIndexJSONWithSalt(v any, masterKey []byte, saltHex string) ([]byte, error) {
 	plain, err := json.Marshal(v)
 	if err != nil {
 		return nil, err
@@ -158,10 +165,20 @@ func EncryptIndexJSON(v any, masterKey []byte) ([]byte, error) {
 	env := encryptedIndexEnvelope{
 		Format: "teledisk-index-gcm-v1",
 		Alg:    "aes-256-gcm",
+		Salt:   saltHex,
 		IV:     hex.EncodeToString(iv),
 		Data:   base64.StdEncoding.EncodeToString(sealed),
 	}
 	return json.Marshal(env)
+}
+
+// ExtractIndexSalt reads the public scrypt salt from an encrypted index envelope, if present.
+func ExtractIndexSalt(raw []byte) string {
+	var env encryptedIndexEnvelope
+	if err := json.Unmarshal(raw, &env); err == nil && env.Format == "teledisk-index-gcm-v1" {
+		return env.Salt
+	}
+	return ""
 }
 
 // DecryptIndexJSON decrypts an AES-256-GCM encrypted or plain JSON index buffer into dst.

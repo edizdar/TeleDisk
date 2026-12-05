@@ -508,7 +508,10 @@ $('btnKodGonder').onclick = async () => {
   const viaApp = await run($('btnKodGonder'), () => goApp().SendCode($('inpTel').value));
   if (viaApp !== null) toast('Doğrulama kodu gönderildi.');
 };
-$('btnGeriTel').onclick = () => { loginTab = 'tel'; if (state) render({ ...state, status: 'bagli-degil' }); };
+$('btnGeriTel').onclick = async () => {
+  loginTab = 'tel';
+  await goApp().ResetLogin();
+};
 $('btnGirisYap').onclick = async () => {
   await run($('btnGirisYap'), () => goApp().SignIn($('inpCode').value));
 };
@@ -535,6 +538,12 @@ document.querySelectorAll('.nav').forEach((b) => b.addEventListener('click', () 
   }
 });
 $('chkEncEnabled').addEventListener('change', () => { encDirty = true; });
+$('inpEncPass').addEventListener('input', () => {
+  if ($('inpEncPass').value.length > 0) {
+    $('chkEncEnabled').checked = true;
+    encDirty = true;
+  }
+});
 
 $('btnBagla').onclick = async () => {
   toast('Bağlanıyor...');
@@ -583,10 +592,11 @@ $('btnCheckUpdate').onclick = async () => {
   }
 };
 $('btnAyarKaydet').onclick = async () => {
-  const ok = await run($('btnAyarKaydet'), () => goApp().SaveSettings($('optAutoMount').checked, $('optAutoStart').checked, Number($('optCache').value), $('optCacheDir').value, $('optCacheMode').value));
+  const cacheGB = Math.max(1, parseInt($('optCache').value, 10) || 10);
+  const ok = await run($('btnAyarKaydet'), () => goApp().SaveSettings($('optAutoMount').checked, $('optAutoStart').checked, cacheGB, $('optCacheDir').value, $('optCacheMode').value));
   if (ok !== null) {
     settingsDirty = false;
-    toast(state?.lang === 'en' ? 'Saved. Remount drive if you changed Write Mode.' : 'Kaydedildi. Yazma Modu değiştiyse sürücüyü ayırıp tekrar bağlayın.');
+    toast(state?.lang === 'en' ? 'Settings saved and applied.' : 'Ayarlar kaydedildi ve uygulandı.');
   }
 };
 

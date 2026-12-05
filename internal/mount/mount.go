@@ -49,6 +49,7 @@ type Mounter struct {
 
 	cmd       *exec.Cmd
 	job       *jobGuard
+	mounting  bool
 	mode      string
 	cacheMode string
 	letter    string
@@ -171,15 +172,24 @@ func (m *Mounter) DownloadRclone(ctx context.Context) error {
 				return err
 			}
 			dest := filepath.Join(m.binDir, "rclone.exe")
-			out, err := os.Create(dest)
+			tmpDest := dest + ".tmp"
+			out, err := os.Create(tmpDest)
 			if err != nil {
 				_ = rc.Close()
 				return err
 			}
 			_, err = io.Copy(out, rc)
-			_ = out.Close()
+			closeErr := out.Close()
 			_ = rc.Close()
-			if err != nil {
+			if err != nil || closeErr != nil {
+				_ = os.Remove(tmpDest)
+				if err != nil {
+					return err
+				}
+				return closeErr
+			}
+			if err := os.Rename(tmpDest, dest); err != nil {
+				_ = os.Remove(tmpDest)
 				return err
 			}
 			if m.logFn != nil {
@@ -216,6 +226,7 @@ func (m *Mounter) InstallWinFsp(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	defer os.Remove(msiPath)
 	_, copyErr := io.Copy(f, resp.Body)
 	_ = f.Close()
 	if copyErr != nil {
@@ -226,7 +237,6 @@ func (m *Mounter) InstallWinFsp(ctx context.Context) error {
 	}
 	cmd := exec.CommandContext(ctx, "msiexec.exe", "/i", msiPath, "/passive", "/norestart")
 	_ = cmd.Run()
-	_ = os.Remove(msiPath)
 	if !WinFspInstalled() {
 		return errors.New("WinFsp kurulumu tamamlanmadı")
 	}
@@ -237,6 +247,19 @@ func (m *Mounter) InstallWinFsp(ctx context.Context) error {
 }
 
 func (m *Mounter) Mount(letter string, port int, token string, cacheSizeGB int, cacheMode string) (string, string, error) {
+	m.mu.Lock()
+	if m.mounting || m.cmd != nil || m.letter != "" {
+		m.mu.Unlock()
+		return "", "", errors.New("sürücü zaten bağlı veya bağlanıyor")
+	}
+	m.mounting = true
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		m.mounting = false
+		m.mu.Unlock()
+	}()
+
 	letter = strings.ToUpper(strings.TrimSpace(letter))
 	if len(letter) > 1 {
 		letter = letter[:1]

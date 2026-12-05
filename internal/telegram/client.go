@@ -10,7 +10,6 @@ import (
 	"io"
 	"math/rand"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -109,6 +108,11 @@ func NewClient(apiID int, apiHash string, initialSession []byte, onSaveSession f
 		qrNotify: make(chan struct{}, 1),
 		msgCache: make(map[int]*tg.Document),
 	}
+	c.client = c.newRawClient()
+	return c
+}
+
+func (c *Client) newRawClient() *telegram.Client {
 	dispatcher := tg.NewUpdateDispatcher()
 	dispatcher.OnLoginToken(func(_ context.Context, _ tg.Entities, _ *tg.UpdateLoginToken) error {
 		select {
@@ -146,7 +150,7 @@ func NewClient(apiID int, apiHash string, initialSession []byte, onSaveSession f
 			return err
 		}
 	})
-	c.client = telegram.NewClient(apiID, apiHash, telegram.Options{
+	return telegram.NewClient(c.apiID, c.apiHash, telegram.Options{
 		SessionStorage: c.storage,
 		UpdateHandler:  dispatcher,
 		Middlewares:    []telegram.Middleware{floodMW},
@@ -154,10 +158,58 @@ func NewClient(apiID int, apiHash string, initialSession []byte, onSaveSession f
 		Device: telegram.DeviceConfig{
 			DeviceModel:   "TeleDisk",
 			SystemVersion: "Windows",
-			AppVersion:    "1.0.14",
+			AppVersion:    "1.0.15",
 		},
 	})
-	return c
+}
+
+func (c *Client) getAPI() (*tg.Client, error) {
+	c.mu.Lock()
+	api := c.api
+	c.mu.Unlock()
+	if api == nil {
+		return nil, errors.New("Telegram bağlantısı aktif değil")
+	}
+	return api, nil
+}
+
+func (c *Client) getClient() (*telegram.Client, error) {
+	c.mu.Lock()
+	cl := c.client
+	c.mu.Unlock()
+	if cl == nil {
+		return nil, errors.New("Telegram istemcisi hazır değil")
+	}
+	return cl, nil
+}
+
+// IsPermanentAuthError reports whether err indicates an invalidated/revoked Telegram session
+// rather than a transient network error or timeout.
+func IsPermanentAuthError(err error) bool {
+	if err == nil {
+		return false
+	}
+	for _, code := range []string{
+		"AUTH_KEY_UNREGISTERED",
+		"SESSION_REVOKED",
+		"USER_DEACTIVATED",
+		"USER_DEACTIVATED_BAN",
+		"AUTH_KEY_INVALID",
+		"AUTH_KEY_PERM_EMPTY",
+	} {
+		if tgerr.Is(err, code) {
+			return true
+		}
+	}
+	return false
+}
+
+func truncateUTF8(s string, maxRunes int) string {
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[:maxRunes])
 }
 
 func (c *Client) Connect(ctx context.Context) error {
@@ -167,15 +219,60 @@ func (c *Client) Connect(ctx context.Context) error {
 
 	go func() {
 		defer close(c.done)
-		err := c.client.Run(c.runCtx, func(innerCtx context.Context) error {
-			c.api = c.client.API()
-			ready <- nil
-			<-innerCtx.Done()
-			return nil
-		})
-		select {
-		case ready <- err:
-		default:
+		connectedOnce := false
+		backoff := 2 * time.Second
+		for {
+			if c.runCtx.Err() != nil {
+				return
+			}
+			var raw *telegram.Client
+			if !connectedOnce {
+				c.mu.Lock()
+				raw = c.client
+				c.mu.Unlock()
+			} else {
+				raw = c.newRawClient()
+				c.mu.Lock()
+				c.client = raw
+				c.mu.Unlock()
+			}
+			err := raw.Run(c.runCtx, func(innerCtx context.Context) error {
+				c.mu.Lock()
+				c.api = raw.API()
+				c.mu.Unlock()
+				if !connectedOnce {
+					connectedOnce = true
+					ready <- nil
+				} else if c.logFn != nil {
+					c.logFn("Telegram bağlantısı yeniden kuruldu.")
+				}
+				backoff = 2 * time.Second
+				<-innerCtx.Done()
+				return nil
+			})
+			if !connectedOnce {
+				select {
+				case ready <- err:
+				default:
+				}
+				return
+			}
+			if c.runCtx.Err() != nil {
+				return
+			}
+			if c.logFn != nil {
+				c.logFn(fmt.Sprintf("Telegram bağlantısı koptu (%v), %v içinde yeniden bağlanılıyor...", err, backoff))
+			}
+			timer := time.NewTimer(backoff)
+			select {
+			case <-timer.C:
+			case <-c.runCtx.Done():
+				timer.Stop()
+				return
+			}
+			if backoff < 10*time.Second {
+				backoff += 3 * time.Second
+			}
 		}
 	}()
 
@@ -201,7 +298,11 @@ func (c *Client) Disconnect() {
 }
 
 func (c *Client) IsAuthorized(ctx context.Context) (bool, error) {
-	st, err := c.client.Auth().Status(ctx)
+	cl, err := c.getClient()
+	if err != nil {
+		return false, err
+	}
+	st, err := cl.Auth().Status(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -209,7 +310,11 @@ func (c *Client) IsAuthorized(ctx context.Context) (bool, error) {
 }
 
 func (c *Client) Me(ctx context.Context) (*UserInfo, error) {
-	u, err := c.client.Self(ctx)
+	cl, err := c.getClient()
+	if err != nil {
+		return nil, err
+	}
+	u, err := cl.Self(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -223,7 +328,11 @@ func (c *Client) Me(ctx context.Context) (*UserInfo, error) {
 }
 
 func (c *Client) SendCode(ctx context.Context, phone string) (bool, error) {
-	sent, err := c.client.Auth().SendCode(ctx, phone, auth.SendCodeOptions{})
+	cl, err := c.getClient()
+	if err != nil {
+		return false, err
+	}
+	sent, err := cl.Auth().SendCode(ctx, phone, auth.SendCodeOptions{})
 	if err != nil {
 		return false, err
 	}
@@ -240,6 +349,10 @@ func (c *Client) SendCode(ctx context.Context, phone string) (bool, error) {
 }
 
 func (c *Client) SignIn(ctx context.Context, code string) (needPassword bool, err error) {
+	cl, err := c.getClient()
+	if err != nil {
+		return false, err
+	}
 	c.mu.Lock()
 	phone := c.phone
 	hash := c.codeHash
@@ -247,7 +360,7 @@ func (c *Client) SignIn(ctx context.Context, code string) (needPassword bool, er
 	if phone == "" || hash == "" {
 		return false, errors.New("önce doğrulama kodu isteyin")
 	}
-	_, err = c.client.Auth().SignIn(ctx, phone, strings.TrimSpace(code), hash)
+	_, err = cl.Auth().SignIn(ctx, phone, strings.TrimSpace(code), hash)
 	if errors.Is(err, auth.ErrPasswordAuthNeeded) {
 		return true, nil
 	}
@@ -255,13 +368,21 @@ func (c *Client) SignIn(ctx context.Context, code string) (needPassword bool, er
 }
 
 func (c *Client) CheckPassword(ctx context.Context, password string) error {
-	_, err := c.client.Auth().Password(ctx, password)
+	cl, err := c.getClient()
+	if err != nil {
+		return err
+	}
+	_, err = cl.Auth().Password(ctx, password)
 	return err
 }
 
 func (c *Client) QRLogin(ctx context.Context, onQR func(dataURL string, expiresMs int64)) (needPassword bool, err error) {
 	export := func() (tg.AuthLoginTokenClass, error) {
-		return c.api.AuthExportLoginToken(ctx, &tg.AuthExportLoginTokenRequest{
+		api, aerr := c.getAPI()
+		if aerr != nil {
+			return nil, aerr
+		}
+		return api.AuthExportLoginToken(ctx, &tg.AuthExportLoginTokenRequest{
 			APIID:   c.apiID,
 			APIHash: c.apiHash,
 		})
@@ -271,10 +392,18 @@ func (c *Client) QRLogin(ctx context.Context, onQR func(dataURL string, expiresM
 		case *tg.AuthLoginTokenSuccess:
 			return true, nil, nil
 		case *tg.AuthLoginTokenMigrateTo:
-			if err := c.client.MigrateTo(ctx, v.DCID); err != nil {
+			cl, cerr := c.getClient()
+			if cerr != nil {
+				return false, nil, cerr
+			}
+			if err := cl.MigrateTo(ctx, v.DCID); err != nil {
 				return false, nil, err
 			}
-			imp, err := c.api.AuthImportLoginToken(ctx, v.Token)
+			api, aerr := c.getAPI()
+			if aerr != nil {
+				return false, nil, aerr
+			}
+			imp, err := api.AuthImportLoginToken(ctx, v.Token)
 			if err != nil {
 				return false, nil, err
 			}
@@ -336,22 +465,26 @@ func (c *Client) QRLogin(ctx context.Context, onQR func(dataURL string, expiresM
 }
 
 func (c *Client) Logout(ctx context.Context) error {
-	if c.api != nil {
-		_, _ = c.api.AuthLogOut(ctx)
+	if api, err := c.getAPI(); err == nil {
+		_, _ = api.AuthLogOut(ctx)
 	}
 	return nil
 }
 
 func (c *Client) EnsureChannel(ctx context.Context, saved *ChannelRef) (*ChannelRef, bool, error) {
+	api, err := c.getAPI()
+	if err != nil {
+		return nil, false, err
+	}
 	if saved != nil && saved.ID != 0 && saved.Hash != 0 {
 		ch := &tg.InputChannel{ChannelID: saved.ID, AccessHash: saved.Hash}
-		if _, err := c.api.ChannelsGetChannels(ctx, []tg.InputChannelClass{ch}); err == nil {
+		if _, err := api.ChannelsGetChannels(ctx, []tg.InputChannelClass{ch}); err == nil {
 			c.setPeer(saved)
 			return saved, false, nil
 		}
 	}
 	// Mevcut kanalları tara
-	res, err := c.api.MessagesGetDialogs(ctx, &tg.MessagesGetDialogsRequest{
+	res, err := api.MessagesGetDialogs(ctx, &tg.MessagesGetDialogsRequest{
 		OffsetPeer: &tg.InputPeerEmpty{},
 		Limit:      100,
 	})
@@ -368,7 +501,7 @@ func (c *Client) EnsureChannel(ctx context.Context, saved *ChannelRef) (*Channel
 			if !ok || !chObj.Creator || chObj.Title != ChannelTitle {
 				continue
 			}
-			full, err := c.api.ChannelsGetFullChannel(ctx, &tg.InputChannel{
+			full, err := api.ChannelsGetFullChannel(ctx, &tg.InputChannel{
 				ChannelID:  chObj.ID,
 				AccessHash: chObj.AccessHash,
 			})
@@ -383,7 +516,7 @@ func (c *Client) EnsureChannel(ctx context.Context, saved *ChannelRef) (*Channel
 	}
 
 	// Yeni özel kanal oluştur
-	upd, err := c.api.ChannelsCreateChannel(ctx, &tg.ChannelsCreateChannelRequest{
+	upd, err := api.ChannelsCreateChannel(ctx, &tg.ChannelsCreateChannelRequest{
 		Broadcast: true,
 		Title:     ChannelTitle,
 		About:     "TeleDisk şifreli sanal disk deposu. Buradaki mesajları silmeyin. " + ChannelMark,
@@ -427,7 +560,11 @@ func (p progressAdapter) Chunk(_ context.Context, state uploader.ProgressState) 
 }
 
 func (c *Client) UploadStream(ctx context.Context, r io.Reader, size int64, displayName, caption string, onProgress func(done int64)) (int, int64, error) {
-	u := uploader.NewUploader(c.api).WithPartSize(512 * 1024).WithThreads(4)
+	api, err := c.getAPI()
+	if err != nil {
+		return 0, 0, err
+	}
+	u := uploader.NewUploader(api).WithPartSize(512 * 1024).WithThreads(4)
 	if onProgress != nil {
 		u = u.WithProgress(progressAdapter{fn: onProgress})
 	}
@@ -443,42 +580,20 @@ func (c *Client) UploadStream(ctx context.Context, r io.Reader, size int64, disp
 		return 0, 0, errors.New("depo kanalı hazır değil")
 	}
 
-	if len(caption) > 1000 {
-		caption = caption[:1000]
-	}
-	var upd tg.UpdatesClass
-	for attempt := 0; attempt < 6; attempt++ {
-		upd, err = c.api.MessagesSendMedia(ctx, &tg.MessagesSendMediaRequest{
-			Peer:     peer,
-			Silent:   true,
-			Message:  caption,
-			RandomID: rand.Int63(),
-			Media: &tg.InputMediaUploadedDocument{
-				File:     inputFile,
-				MimeType: "application/octet-stream",
-				Attributes: []tg.DocumentAttributeClass{
-					&tg.DocumentAttributeFilename{FileName: displayName},
-				},
+	caption = truncateUTF8(caption, 950)
+	upd, err := api.MessagesSendMedia(ctx, &tg.MessagesSendMediaRequest{
+		Peer:     peer,
+		Silent:   true,
+		Message:  caption,
+		RandomID: rand.Int63(),
+		Media: &tg.InputMediaUploadedDocument{
+			File:     inputFile,
+			MimeType: "application/octet-stream",
+			Attributes: []tg.DocumentAttributeClass{
+				&tg.DocumentAttributeFilename{FileName: displayName},
 			},
-		})
-		if err == nil {
-			break
-		}
-		if wait, ok := tgerr.AsFloodWait(err); ok {
-			if c.logFn != nil {
-				c.logFn(fmt.Sprintf("Telegram hız sınırı (FLOOD_WAIT): %v bekleniyor...", wait))
-			}
-			timer := time.NewTimer(wait + time.Second)
-			select {
-			case <-timer.C:
-				continue
-			case <-ctx.Done():
-				timer.Stop()
-				return 0, 0, ctx.Err()
-			}
-		}
-		return 0, 0, err
-	}
+		},
+	})
 	if err != nil {
 		return 0, 0, err
 	}
@@ -522,6 +637,10 @@ func extractSentMsgID(upd tg.UpdatesClass) int {
 }
 
 func (c *Client) DeleteMessages(ctx context.Context, ids []int) error {
+	api, err := c.getAPI()
+	if err != nil {
+		return err
+	}
 	c.mu.Lock()
 	ref := c.channelRef
 	c.mu.Unlock()
@@ -535,7 +654,7 @@ func (c *Client) DeleteMessages(ctx context.Context, ids []int) error {
 			end = len(ids)
 		}
 		slice := ids[i:end]
-		if _, err := c.api.ChannelsDeleteMessages(ctx, &tg.ChannelsDeleteMessagesRequest{
+		if _, err := api.ChannelsDeleteMessages(ctx, &tg.ChannelsDeleteMessagesRequest{
 			Channel: ch,
 			ID:      slice,
 		}); err != nil {
@@ -551,6 +670,10 @@ func (c *Client) DeleteMessages(ctx context.Context, ids []int) error {
 }
 
 func (c *Client) getDoc(ctx context.Context, msgID int, fresh bool) (*tg.Document, error) {
+	api, err := c.getAPI()
+	if err != nil {
+		return nil, err
+	}
 	c.mu.Lock()
 	if !fresh {
 		if doc, ok := c.msgCache[msgID]; ok {
@@ -563,7 +686,7 @@ func (c *Client) getDoc(ctx context.Context, msgID int, fresh bool) (*tg.Documen
 	if ref == nil {
 		return nil, errors.New("depo kanalı bağlı değil")
 	}
-	res, err := c.api.ChannelsGetMessages(ctx, &tg.ChannelsGetMessagesRequest{
+	res, err := api.ChannelsGetMessages(ctx, &tg.ChannelsGetMessagesRequest{
 		Channel: &tg.InputChannel{ChannelID: ref.ID, AccessHash: ref.Hash},
 		ID:      []tg.InputMessageClass{&tg.InputMessageID{ID: msgID}},
 	})
@@ -614,28 +737,27 @@ func (c *Client) ReadRange(ctx context.Context, msgID int, start, end int64, dst
 				AccessHash:    doc.AccessHash,
 				FileReference: doc.FileReference,
 			}
-			res, gerr := c.api.UploadGetFile(ctx, &tg.UploadGetFileRequest{
+			api, aerr := c.getAPI()
+			if aerr != nil {
+				return aerr
+			}
+			res, gerr := api.UploadGetFile(ctx, &tg.UploadGetFileRequest{
 				Location: loc,
 				Offset:   off,
 				Limit:    ChunkSize,
 			})
 			if gerr != nil {
-				if wait, ok := tgerr.AsFloodWait(gerr); ok {
-					if wait > 30*time.Second {
-						wait = 30 * time.Second
-					}
-					select {
-					case <-time.After(wait):
-						continue
-					case <-ctx.Done():
-						return ctx.Err()
-					}
-				}
 				if strings.Contains(gerr.Error(), "FILE_REFERENCE") {
 					continue
 				}
 				err = gerr
-				time.Sleep(time.Duration(attempt+1) * 400 * time.Millisecond)
+				timer := time.NewTimer(time.Duration(attempt+1) * 400 * time.Millisecond)
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					timer.Stop()
+					return ctx.Err()
+				}
 				continue
 			}
 			if uf, ok := res.(*tg.UploadFile); ok {
@@ -668,31 +790,23 @@ func (c *Client) ReadRange(ctx context.Context, msgID int, start, end int64, dst
 	return nil
 }
 
-func (c *Client) BackupIndex(ctx context.Context, snap index.Snapshot, tmpDir string, masterKey []byte) (int, error) {
+func (c *Client) BackupIndex(ctx context.Context, snap index.Snapshot, encSalt string, masterKey []byte) (int, error) {
 	var data []byte
 	var err error
 	if len(masterKey) == 32 {
-		data, err = crypto.EncryptIndexJSON(snap, masterKey)
+		data, err = crypto.EncryptIndexJSONWithSalt(snap, masterKey, encSalt)
 	} else {
 		data, err = json.Marshal(snap)
 	}
 	if err != nil {
 		return 0, err
 	}
-	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
-		return 0, err
-	}
-	p := filepath.Join(tmpDir, IndexFileName)
-	if err := os.WriteFile(p, data, 0o600); err != nil {
-		return 0, err
-	}
-	defer os.Remove(p)
 
 	caption := fmt.Sprintf("%s indeks rev %d", ChannelMark, snap.Rev)
 	if len(masterKey) == 32 {
 		caption = fmt.Sprintf("%s şifreli indeks rev %d", ChannelMark, snap.Rev)
 	}
-	msgID, _, err := c.UploadFile(ctx, p, IndexFileName, caption, nil)
+	msgID, _, err := c.UploadStream(ctx, bytes.NewReader(data), int64(len(data)), IndexFileName, caption, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -700,30 +814,36 @@ func (c *Client) BackupIndex(ctx context.Context, snap index.Snapshot, tmpDir st
 	peer := c.peer
 	c.mu.Unlock()
 	if peer != nil {
-		_, _ = c.api.MessagesUpdatePinnedMessage(ctx, &tg.MessagesUpdatePinnedMessageRequest{
-			Peer:   peer,
-			ID:     msgID,
-			Silent: true,
-		})
+		if api, aerr := c.getAPI(); aerr == nil {
+			_, _ = api.MessagesUpdatePinnedMessage(ctx, &tg.MessagesUpdatePinnedMessageRequest{
+				Peer:   peer,
+				ID:     msgID,
+				Silent: true,
+			})
+		}
 	}
 	return msgID, nil
 }
 
-func (c *Client) FindLatestIndex(ctx context.Context, knownID int, masterKey []byte) (msgID int, snap *index.Snapshot, same bool, err error) {
+func (c *Client) FindLatestIndex(ctx context.Context, knownID int, masterKey []byte) (msgID int, snap *index.Snapshot, encSalt string, same bool, err error) {
+	api, err := c.getAPI()
+	if err != nil {
+		return 0, nil, "", false, err
+	}
 	c.mu.Lock()
 	peer := c.peer
 	c.mu.Unlock()
 	if peer == nil {
-		return 0, nil, false, nil
+		return 0, nil, "", false, nil
 	}
-	res, err := c.api.MessagesSearch(ctx, &tg.MessagesSearchRequest{
+	res, err := api.MessagesSearch(ctx, &tg.MessagesSearchRequest{
 		Peer:   peer,
 		Q:      IndexFileName,
 		Filter: &tg.InputMessagesFilterDocument{},
 		Limit:  20,
 	})
 	if err != nil {
-		return 0, nil, false, err
+		return 0, nil, "", false, err
 	}
 	var msgs []tg.MessageClass
 	switch m := res.(type) {
@@ -759,18 +879,22 @@ func (c *Client) FindLatestIndex(ctx context.Context, knownID int, masterKey []b
 		}
 	}
 	if bestID == 0 {
-		return 0, nil, false, nil
+		return 0, nil, "", false, nil
+	}
+	if bestSize <= 0 {
+		return 0, nil, "", false, errors.New("Telegram'daki indeks dosyası boş")
 	}
 	if knownID != 0 && bestID == knownID {
-		return bestID, nil, true, nil
+		return bestID, nil, "", true, nil
 	}
 	var buf bytes.Buffer
 	if err := c.ReadRange(ctx, bestID, 0, bestSize-1, &buf); err != nil {
-		return 0, nil, false, err
+		return 0, nil, "", false, err
 	}
+	encSalt = crypto.ExtractIndexSalt(buf.Bytes())
 	var out index.Snapshot
 	if err := crypto.DecryptIndexJSON(buf.Bytes(), masterKey, &out); err != nil {
-		return 0, nil, false, err
+		return bestID, nil, encSalt, false, err
 	}
-	return bestID, &out, false, nil
+	return bestID, &out, encSalt, false, nil
 }

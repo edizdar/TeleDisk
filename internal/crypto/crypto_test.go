@@ -79,3 +79,27 @@ func TestGCMIndexAndDPAPI(t *testing.T) {
 		t.Fatalf("DPAPI roundtrip mismatch: %q", unprot)
 	}
 }
+
+func TestIndexSaltExtraction(t *testing.T) {
+	salt, _ := GenerateSaltHex(16)
+	mk, _ := DeriveMasterKey("coklu-cihaz-parola", salt)
+	sample := map[string]any{"app": "teledisk", "rev": float64(42)}
+
+	enc, err := EncryptIndexJSONWithSalt(sample, mk, salt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ExtractIndexSalt(enc); got != salt {
+		t.Fatalf("ExtractIndexSalt = %q, want %q", got, salt)
+	}
+	var out map[string]any
+	if err := DecryptIndexJSON(enc, mk, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["rev"] != float64(42) {
+		t.Fatalf("unexpected decoded payload: %v", out)
+	}
+	if got := ExtractIndexSalt([]byte(`{"app":"teledisk"}`)); got != "" {
+		t.Fatalf("expected empty salt for plain JSON, got %q", got)
+	}
+}

@@ -70,6 +70,10 @@ export function QuitFromTray() {
   return window['go']['main']['App']['QuitFromTray']();
 }
 
+export function ResetLogin() {
+  return window['go']['main']['App']['ResetLogin']();
+}
+
 export function SaveAPI(arg1, arg2) {
   return window['go']['main']['App']['SaveAPI'](arg1, arg2);
 }
