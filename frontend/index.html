@@ -12,7 +12,7 @@
   <div class="brand">
     <img src="logo.png" class="logo-img" alt="TeleDisk">
     <div>
-      <b>TeleDisk <span class="ver-badge" id="appVer">v1.0.11</span></b>
+      <b>TeleDisk <span class="ver-badge" id="appVer">v1.0.12</span></b>
       <small data-i18n="subtitle">AES-256 Şifreli Disk</small>
     </div>
   </div>
@@ -28,7 +28,7 @@
   </div>
   <div class="user-box" id="userBox"></div>
   <footer>
-    <span id="footerVer">TeleDisk v1.0.11</span> · &copy; 2026 <b>Erol Dizdar</b><br>
+    <span id="footerVer">TeleDisk v1.0.12</span> · &copy; 2026 <b>Erol Dizdar</b><br>
     <a href="#" id="lnkDevSite" class="dev-link">www.eroldizdar.tr</a><br>
     <span data-i18n="footerMeta">Sıfır Telemetri · DPAPI + AES-256</span>
   </footer>
@@ -250,6 +250,13 @@
     <div class="card">
       <label class="check"><input type="checkbox" id="optAutoMount"> <span data-i18n="autoMountLbl">Uygulama açıldığında sürücüyü otomatik bağla</span></label>
       <label class="check"><input type="checkbox" id="optAutoStart"> <span data-i18n="autoStartLbl">Bilgisayar açıldığında TeleDisk'i otomatik başlat</span></label>
+      <label><span data-i18n="cacheModeLbl">Yazma / Önbellek Modu (Gezgin Kopyala–Yapıştır İçin)</span>
+        <select id="optCacheMode">
+          <option value="minimal" data-i18n="modeMinimal">Akış Modu (minimal) — 0 MB kuyruk, düşük disk alanı için</option>
+          <option value="writes" data-i18n="modeWrites">Hızlı Arka Plan Modu (writes) — T: kilitlenmez, biten dosya 5–10 sn'de silinir</option>
+        </select>
+      </label>
+      <p class="hint" data-i18n-html="cacheModeHint"><b>Hangisini seçmeli?</b> Tek diskiniz (C:) varsa veya boş alanınız azsa <b>Akış Modu</b>'nu kullanın (kopyalama sırasında T: bekleyebilir; büyük klasörler için <i>Klasör Seç ve Yükle</i> önerilir). Boş alanı fazla olan bir diskiniz varsa <b>Hızlı Mod</b>'u seçin; Gezgin'den kopyalarken bile T: hiç kilitlenmez. Değişiklik sonrası sürücüyü ayırıp tekrar bağlayın.</p>
       <label><span data-i18n="cacheLbl">Yerel Önbellek Limiti (GB)</span><input id="optCache" type="number" min="1" max="500"></label>
       <label><span data-i18n="cacheDirLbl">Önbellek Klasörü (boş alanı fazla olan disk önerilir)</span>
         <div class="row-input">
@@ -257,7 +264,7 @@
           <button class="secondary" id="btnPickCache" data-i18n="pickFolder">Klasör Seç</button>
         </div>
       </label>
-      <p class="hint"><span data-i18n="versionLbl">Sürüm</span>: <b id="settingsVer">v1.0.11</b></p>
+      <p class="hint"><span data-i18n="versionLbl">Sürüm</span>: <b id="settingsVer">v1.0.12</b></p>
       <div class="actions">
         <button class="primary" id="btnAyarKaydet" data-i18n="save">Kaydet</button>
         <button class="secondary" id="btnClearCache" data-i18n="clearCache">Önbelleği Temizle</button>

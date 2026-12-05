@@ -61,7 +61,21 @@
 5. **Adım 4 — Bileşenler ve Sürücü Bağlama:**
    * **Kurulumu Tamamla ve Sürücüyü Bağla** butonuna tıklayın. `rclone` veya `WinFsp` eksikse uygulama bunları otomatik olarak resmi kaynaklarından indirip kurar (WinFsp kurulumunda Windows yönetici iznini onaylayın) ve seçtiğiniz sürücüyü (`T:`) Windows Gezgini'nde açar.
 
-> **Önemli Not:** `TeleDisk.exe` kapatıldığında sanal disk (`T:`) bilgisayarınızda görünmez; diske erişmek için uygulamanın açık olması gerekir. Bilgisayar açıldığında otomatik çalışması için **Ayarlar → Bilgisayar açıldığında TeleDisk'i otomatik başlat** seçeneğini açabilirsiniz.
+> **Önemli Not:** Pencereyi çarpıdan (`X`) kapattığınızda TeleDisk sağ alttaki **sistem tepsisine** küçülür ve sanal diskiniz (`T:`) bağlı kalır. Tamamen kapatmak için sistem tepsisindeki simgeye sağ tıklayıp **Çıkış** deyin (uygulama kapalıyken sanal disk görünmez). Bilgisayar açıldığında otomatik çalışması için **Ayarlar → Bilgisayar açıldığında TeleDisk'i otomatik başlat** seçeneğini açabilirsiniz.
+
+---
+
+### Dosya Yükleme ve Yazma Modları (Hangisini Kullanmalıyım?)
+
+TeleDisk üç farklı kullanım senaryosuna göre optimize edilmiştir:
+
+| Yöntem | Ne Zaman Kullanmalı? | Yerel Disk Kullanımı | Aktarım Sırasında `T:` Erişimi |
+| :--- | :--- | :--- | :--- |
+| **Doğrudan Dosya / Klasör Yükle** *(Uygulama İçi)* | 10 GB–500 GB arası büyük klasörler / toplu yedekler | **0 MB** (RAM'de şifreleyip doğrudan Telegram'a gönderir, kaldığı yerden devam eder) | **Tamamen açık ve anlık** |
+| **Gezgin — Akış Modu (`minimal`)** *(Varsayılan)* | Tek diski (`C:`) olan veya az boş alanı kalan bilgisayarlarda kopyala–yapıştır | **0 MB kuyruk** (dosyaları tek tek akışla gönderir) | Aktif dosya bitene kadar bekleyebilir |
+| **Gezgin — Hızlı Mod (`writes`)** *(Ayarlar'dan seçilir)* | Önbellek diskinde (`D:`, `H:` vb.) boş yeri olan bilgisayarlarda günlük kopyala–yapıştır ve tarayıcı indirmeleri | Geçici önbellek kullanır; **biten dosya 5–10 sn içinde otomatik silinir** | **Asla kilitlenmez, anında gezilebilir** |
+
+> **İpucu:** *Ayarlar → Yazma / Önbellek Modu* seçeneğini değiştirdikten sonra **Bağlantıyı Kes → Sürücüyü Bağla** yapmanız yeterlidir.
 
 ---
 
@@ -110,7 +124,21 @@ wails build -clean -platform windows/amd64 -ldflags "-s -w"
 5. **Step 4 — Auto-Prepare & Mount:**
    * Click **Finish Setup & Mount Drive**. TeleDisk automatically fetches official `rclone` and `WinFsp` if needed (approve the Windows UAC prompt for WinFsp) and opens your mounted drive (`T:`) in File Explorer.
 
-> **Important Note:** When `TeleDisk.exe` is closed, the virtual drive (`T:`) will no longer appear in File Explorer. Keep TeleDisk running while accessing your files — you can enable **Settings → Start TeleDisk automatically with Windows** for convenience.
+> **Important Note:** Closing the window (`X`) minimizes TeleDisk to the **system tray** so your `T:` drive stays mounted. To fully exit, right-click the tray icon and select **Quit** (the drive is hidden while exited). Enable **Settings → Start TeleDisk automatically with Windows** for automatic startup.
+
+---
+
+### Upload & Write Modes (Which Should I Use?)
+
+TeleDisk supports three workflows depending on your disk space and transfer size:
+
+| Mode | Best For | Local Disk Usage | Browsing `T:` During Transfer |
+| :--- | :--- | :--- | :--- |
+| **Direct File / Folder Upload** *(In-App)* | Large folders (10 GB–500 GB+) and bulk backups | **0 MB** (streams & encrypts in RAM, supports smart resume) | **Instant & fully unlocked** |
+| **Explorer — Stream Mode (`minimal`)** *(Default)* | Copy/paste on single-drive (`C:`) PCs with limited free space | **0 MB backlog** (streams one file at a time) | May wait until current file finishes |
+| **Explorer — Fast Mode (`writes`)** *(In Settings)* | Everyday copy/paste & browser downloads when cache drive (`D:`, `H:`, etc.) has free space | Temporary write cache; **auto-purged 5–10s after upload completes** | **Never locks, always instant** |
+
+> **Tip:** After changing *Settings → Write / Cache Mode*, click **Unmount → Mount Drive** to apply the new mode.
 
 ---
 

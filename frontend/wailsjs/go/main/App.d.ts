@@ -38,7 +38,7 @@ export function QuitFromTray():Promise<void>;
 
 export function SaveAPI(arg1:string,arg2:string):Promise<void>;
 
-export function SaveSettings(arg1:boolean,arg2:boolean,arg3:number,arg4:string):Promise<void>;
+export function SaveSettings(arg1:boolean,arg2:boolean,arg3:number,arg4:string,arg5:string):Promise<void>;
 
 export function SendCode(arg1:string):Promise<boolean>;
 

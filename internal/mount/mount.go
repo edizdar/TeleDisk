@@ -218,7 +218,7 @@ func (m *Mounter) InstallWinFsp(ctx context.Context) error {
 	return nil
 }
 
-func (m *Mounter) Mount(letter string, port int, token string, cacheSizeGB int) (string, string, error) {
+func (m *Mounter) Mount(letter string, port int, token string, cacheSizeGB int, cacheMode string) (string, string, error) {
 	letter = strings.ToUpper(strings.TrimSpace(letter))
 	if len(letter) > 1 {
 		letter = letter[:1]
@@ -230,7 +230,7 @@ func (m *Mounter) Mount(letter string, port int, token string, cacheSizeGB int) 
 		return "", "", fmt.Errorf("%s: sürücü harfi zaten kullanımda", letter)
 	}
 	if m.HasRclone() && WinFspInstalled() {
-		return m.mountRclone(letter, port, token, cacheSizeGB)
+		return m.mountRclone(letter, port, token, cacheSizeGB, cacheMode)
 	}
 	if m.logFn != nil {
 		m.logFn("WinFsp veya rclone eksik — Windows yerleşik WebDAV modu kullanılıyor (50 MB sınırı).")
@@ -238,9 +238,12 @@ func (m *Mounter) Mount(letter string, port int, token string, cacheSizeGB int) 
 	return m.mountNetUse(letter, port, token)
 }
 
-func (m *Mounter) mountRclone(letter string, port int, token string, cacheSizeGB int) (string, string, error) {
+func (m *Mounter) mountRclone(letter string, port int, token string, cacheSizeGB int, cacheMode string) (string, string, error) {
 	if cacheSizeGB < 1 {
 		cacheSizeGB = 10
+	}
+	if cacheMode != "writes" {
+		cacheMode = "minimal"
 	}
 	cacheDir := m.CacheDir()
 	_ = os.MkdirAll(cacheDir, 0o755)
@@ -254,7 +257,7 @@ func (m *Mounter) mountRclone(letter string, port int, token string, cacheSizeGB
 		fmt.Sprintf("--webdav-url=http://127.0.0.1:%d/", port),
 		fmt.Sprintf("--webdav-bearer-token=%s", token),
 		"--webdav-vendor=rclone",
-		"--vfs-cache-mode=minimal",
+		fmt.Sprintf("--vfs-cache-mode=%s", cacheMode),
 		fmt.Sprintf("--vfs-cache-max-size=%dG", cacheSizeGB),
 		"--vfs-cache-max-age=5s",
 		"--vfs-cache-poll-interval=10s",

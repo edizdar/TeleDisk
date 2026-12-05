@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	AppVersion       = "1.0.11"
+	AppVersion       = "1.0.12"
 	GitHubReleaseAPI = "https://api.github.com/repos/edizdar/TeleDisk/releases/latest"
 )
 
@@ -55,6 +55,7 @@ type Config struct {
 	LastBackupMsgID  int                  `json:"lastBackupMsgId,omitempty"`
 	Letter           string               `json:"letter,omitempty"`
 	CacheDir         string               `json:"cacheDir,omitempty"`
+	CacheMode        string               `json:"cacheMode,omitempty"` // "minimal" | "writes"
 	CacheSizeGB      int                  `json:"cacheSizeGB,omitempty"`
 	AutoMount        bool                 `json:"autoMount"`
 	WizardDone       bool                 `json:"wizardDone"`
@@ -105,8 +106,9 @@ type AppState struct {
 	Channel     string              `json:"channel"`
 	Mounted     *MountedInfo        `json:"mounted"`
 	Letter      string              `json:"letter"`
-	CacheDir    string              `json:"cacheDir"`
-	CacheSizeGB int                 `json:"cacheSizeGB"`
+	CacheDir     string             `json:"cacheDir"`
+	CacheMode    string             `json:"cacheMode"`
+	CacheSizeGB  int                `json:"cacheSizeGB"`
 	AutoMount   bool                `json:"autoMount"`
 	AutoStart   bool                `json:"autoStart"`
 	FreeLetters []string            `json:"freeLetters"`
@@ -267,6 +269,9 @@ func (a *App) loadConfig() {
 	if a.cfg.CacheSizeGB < 1 {
 		a.cfg.CacheSizeGB = 10
 	}
+	if a.cfg.CacheMode != "writes" {
+		a.cfg.CacheMode = "minimal"
+	}
 	if a.cfg.Lang == "" {
 		a.cfg.Lang = "tr"
 	}
@@ -366,6 +371,7 @@ func (a *App) GetState() AppState {
 		Mounted:     mounted,
 		Letter:      a.cfg.Letter,
 		CacheDir:    a.mounter.CacheDir(),
+		CacheMode:   a.cfg.CacheMode,
 		CacheSizeGB: a.cfg.CacheSizeGB,
 		AutoMount:   a.cfg.AutoMount,
 		AutoStart:   autostart.IsEnabled(),
@@ -809,6 +815,7 @@ func (a *App) Mount(letter string) (string, error) {
 	srv := a.srv
 	token := a.token
 	cacheGB := a.cfg.CacheSizeGB
+	cacheMode := a.cfg.CacheMode
 	if letter == "" {
 		letter = a.cfg.Letter
 	}
@@ -816,7 +823,7 @@ func (a *App) Mount(letter string) (string, error) {
 	if srv == nil {
 		return "", errors.New("önce Telegram hesabınıza bağlanın")
 	}
-	l, mode, err := a.mounter.Mount(letter, srv.Port(), token, cacheGB)
+	l, mode, err := a.mounter.Mount(letter, srv.Port(), token, cacheGB, cacheMode)
 	if err != nil {
 		return "", err
 	}
@@ -861,26 +868,34 @@ func (a *App) OpenDataDir() {
 	_ = exec.Command("explorer.exe", a.dataDir).Start()
 }
 
-func (a *App) SaveSettings(autoMount bool, autoStart bool, cacheSizeGB int, cacheDir string) error {
+func (a *App) SaveSettings(autoMount bool, autoStart bool, cacheSizeGB int, cacheDir string, cacheMode string) error {
 	if cacheSizeGB < 1 {
 		cacheSizeGB = 1
 	}
 	if cacheSizeGB > 500 {
 		cacheSizeGB = 500
 	}
+	if cacheMode != "writes" {
+		cacheMode = "minimal"
+	}
 	if err := autostart.SetEnabled(autoStart); err != nil {
 		return fmt.Errorf("başlangıç ayarı kaydedilemedi: %w", err)
 	}
 	cacheDir = strings.TrimSpace(cacheDir)
 	a.mu.Lock()
+	modeChanged := a.cfg.CacheMode != cacheMode || (cacheDir != "" && a.cfg.CacheDir != cacheDir)
 	a.cfg.AutoMount = autoMount
 	a.cfg.CacheSizeGB = cacheSizeGB
+	a.cfg.CacheMode = cacheMode
 	if cacheDir != "" {
 		a.cfg.CacheDir = cacheDir
 		a.mounter.SetCacheDir(cacheDir)
 	}
 	a.saveConfigLocked()
 	a.mu.Unlock()
+	if modeChanged {
+		a.log(fmt.Sprintf("Ayarlar kaydedildi (Yazma Modu: %s). Değişikliğin aktif olması için sürücüyü ayırıp tekrar bağlayın.", cacheMode))
+	}
 	a.emitState()
 	return nil
 }

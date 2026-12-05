@@ -74,7 +74,7 @@ const I18N = {
     transfersTitle: 'Aktif Transferler',
     noTransfers: 'Aktif transfer yok.',
     directTitle: 'Doğrudan Yükle (0 MB Yerel Disk Kullanımı)',
-    directHint: 'Büyük dosya veya klasörleri (10 GB+) buradan seçerseniz yerel diskinizden hiç yer kaplamadan doğrudan Telegram\'a akışla yüklenir. Tarayıcıdan T: sürücüsüne indirilen dosyalar ise yüklendikten ~10 saniye sonra önbellekten otomatik silinir.',
+    directHint: 'Büyük klasörleri (10 GB+) buradan yüklerseniz yerel diskinizden 0 MB alan harcar ve yükleme sürerken T: sürücüsüne girip dosyalarınızı sorunsuz gezebilirsiniz. Windows Gezgini\'nden kopyala–yapıştır davranışını Ayarlar → Yazma Modu bölümünden (Akış / Hızlı) değiştirebilirsiniz.',
     directFilesBtn: 'Dosya Seç ve Yükle',
     directFolderBtn: 'Klasör Seç ve Yükle',
     cancelBtn: 'İptal Et',
@@ -84,6 +84,10 @@ const I18N = {
     autoMountLbl: 'Uygulama açıldığında sürücüyü otomatik bağla',
     autoStartLbl: 'Bilgisayar açıldığında TeleDisk\'i otomatik başlat',
     closeNote: 'Not: Pencereyi kapattığınızda TeleDisk sistem tepsisine küçülür ve disk bağlı kalır. Tamamen kapatmak için sistem tepsisindeki simgeden Çıkış deyin (kapalıyken disk görünmez).',
+    cacheModeLbl: 'Yazma / Önbellek Modu (Gezgin Kopyala–Yapıştır İçin)',
+    modeMinimal: 'Akış Modu (minimal) — 0 MB kuyruk, düşük disk alanı için',
+    modeWrites: 'Hızlı Arka Plan Modu (writes) — T: kilitlenmez, biten dosya 5–10 sn\'de silinir',
+    cacheModeHint: '<b>Hangisini seçmeli?</b> Tek diskiniz (C:) varsa veya boş alanınız azsa <b>Akış Modu</b>\'nu kullanın (kopyalama sırasında T: bekleyebilir; büyük klasörler için <i>Klasör Seç ve Yükle</i> önerilir). Boş alanı fazla olan bir diskiniz varsa <b>Hızlı Mod</b>\'u seçin; Gezgin\'den kopyalarken bile T: hiç kilitlenmez. Değişiklik sonrası sürücüyü ayırıp tekrar bağlayın.',
     cacheLbl: 'Yerel Önbellek Limiti (GB)',
     cacheDirLbl: 'Önbellek Klasörü (boş alanı fazla olan disk önerilir)',
     pickFolder: 'Klasör Seç',
@@ -160,7 +164,7 @@ const I18N = {
     transfersTitle: 'Active Transfers',
     noTransfers: 'No active transfers.',
     directTitle: 'Direct Upload (0 MB Local Disk Usage)',
-    directHint: 'Upload large files or folders (10 GB+) directly to Telegram without using local cache space. Files saved directly to T: from a browser are auto-purged from cache ~10s after upload finishes.',
+    directHint: 'Upload large folders (10 GB+) here with 0 MB local disk usage while keeping T: completely unlocked and browsable. You can switch Windows Explorer copy/paste behavior (Stream vs Fast Mode) in Settings → Write Mode.',
     directFilesBtn: 'Select Files & Upload',
     directFolderBtn: 'Select Folder & Upload',
     cancelBtn: 'Cancel',
@@ -170,6 +174,10 @@ const I18N = {
     autoMountLbl: 'Auto-mount drive on startup',
     autoStartLbl: 'Start TeleDisk automatically with Windows',
     closeNote: 'Note: Closing the window minimizes TeleDisk to the system tray so your drive stays mounted. To fully exit, right-click the tray icon and choose Quit (the drive is hidden while exited).',
+    cacheModeLbl: 'Write / Cache Mode (for Explorer Copy–Paste)',
+    modeMinimal: 'Stream Mode (minimal) — 0 MB queue, best for low disk space',
+    modeWrites: 'Fast Background Mode (writes) — T: stays unlocked, purges in 5–10s',
+    cacheModeHint: '<b>Which one to choose?</b> Use <b>Stream Mode</b> if you have limited free space on C: (T: may wait while Explorer streams; use <i>Select Folder &amp; Upload</i> for huge folders). Choose <b>Fast Mode</b> if your cache drive has plenty of free space so T: stays instant and browsable even during Explorer copies. Unmount &amp; remount to apply changes.',
     cacheLbl: 'Local Cache Limit (GB)',
     cacheDirLbl: 'Cache Folder (pick a drive with plenty of free space)',
     pickFolder: 'Browse',
@@ -355,6 +363,7 @@ function render(s) {
   if (document.activeElement !== $('chkEncEnabled')) $('chkEncEnabled').checked = !!encOn;
   if (document.activeElement !== $('optAutoMount')) $('optAutoMount').checked = !!s.autoMount;
   if (document.activeElement !== $('optAutoStart')) $('optAutoStart').checked = !!s.autoStart;
+  if (document.activeElement !== $('optCacheMode')) $('optCacheMode').value = s.cacheMode || 'minimal';
   if (document.activeElement !== $('optCache')) $('optCache').value = s.cacheSizeGB || 10;
   if (document.activeElement !== $('optCacheDir')) $('optCacheDir').value = s.cacheDir || '';
 
@@ -545,8 +554,8 @@ $('btnCheckUpdate').onclick = async () => {
   }
 };
 $('btnAyarKaydet').onclick = async () => {
-  const ok = await run($('btnAyarKaydet'), () => goApp().SaveSettings($('optAutoMount').checked, $('optAutoStart').checked, Number($('optCache').value), $('optCacheDir').value));
-  if (ok !== null) toast('Kaydedildi / Saved.');
+  const ok = await run($('btnAyarKaydet'), () => goApp().SaveSettings($('optAutoMount').checked, $('optAutoStart').checked, Number($('optCache').value), $('optCacheDir').value, $('optCacheMode').value));
+  if (ok !== null) toast(state?.lang === 'en' ? 'Saved. Remount drive if you changed Write Mode.' : 'Kaydedildi. Yazma Modu değiştiyse sürücüyü ayırıp tekrar bağlayın.');
 };
 
 $('btnYedekle').onclick = async () => {

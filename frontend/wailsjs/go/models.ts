@@ -123,6 +123,7 @@ export namespace main {
 	    mounted?: MountedInfo;
 	    letter: string;
 	    cacheDir: string;
+	    cacheMode: string;
 	    cacheSizeGB: number;
 	    autoMount: boolean;
 	    autoStart: boolean;
@@ -155,6 +156,7 @@ export namespace main {
 	        this.mounted = this.convertValues(source["mounted"], MountedInfo);
 	        this.letter = source["letter"];
 	        this.cacheDir = source["cacheDir"];
+	        this.cacheMode = source["cacheMode"];
 	        this.cacheSizeGB = source["cacheSizeGB"];
 	        this.autoMount = source["autoMount"];
 	        this.autoStart = source["autoStart"];
