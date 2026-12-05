@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	AppVersion       = "1.0.12"
+	AppVersion       = "1.0.13"
 	GitHubReleaseAPI = "https://api.github.com/repos/edizdar/TeleDisk/releases/latest"
 )
 
@@ -73,8 +73,9 @@ type QRState struct {
 }
 
 type MountedInfo struct {
-	Letter string `json:"letter"`
-	Mode   string `json:"mode"`
+	Letter    string `json:"letter"`
+	Mode      string `json:"mode"`
+	CacheMode string `json:"cacheMode,omitempty"`
 }
 
 type EncryptionInfo struct {
@@ -342,7 +343,7 @@ func (a *App) GetState() AppState {
 	letter, mode := a.mounter.Status()
 	var mounted *MountedInfo
 	if letter != "" {
-		mounted = &MountedInfo{Letter: letter, Mode: mode}
+		mounted = &MountedInfo{Letter: letter, Mode: mode, CacheMode: a.mounter.ActiveCacheMode()}
 	}
 	st := a.idx.Stats()
 	chTitle := ""
@@ -674,7 +675,9 @@ func (a *App) afterLogin() error {
 
 	if autoMount {
 		go func() {
-			_, _ = a.Mount(letter)
+			if _, err := a.Mount(letter); err != nil {
+				a.log("Otomatik bağlama hatası: " + err.Error())
+			}
 		}()
 	}
 	return nil
@@ -890,6 +893,9 @@ func (a *App) SaveSettings(autoMount bool, autoStart bool, cacheSizeGB int, cach
 	if cacheDir != "" {
 		a.cfg.CacheDir = cacheDir
 		a.mounter.SetCacheDir(cacheDir)
+		if a.srv != nil {
+			a.srv.SetTempDir(filepath.Join(cacheDir, "temp"))
+		}
 	}
 	a.saveConfigLocked()
 	a.mu.Unlock()

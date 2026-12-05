@@ -66,6 +66,7 @@ export namespace main {
 	export class MountedInfo {
 	    letter: string;
 	    mode: string;
+	    cacheMode?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new MountedInfo(source);
@@ -75,6 +76,7 @@ export namespace main {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.letter = source["letter"];
 	        this.mode = source["mode"];
+	        this.cacheMode = source["cacheMode"];
 	    }
 	}
 	export class QRState {

@@ -7,6 +7,8 @@ let loginTab = 'qr';
 let qrRequested = false;
 let wizStep = 1;
 let forceApiEdit = false;
+let settingsDirty = false;
+let encDirty = false;
 
 const I18N = {
   tr: {
@@ -352,7 +354,9 @@ function render(s) {
     : (s.lang === 'en'
       ? 'Status: Off — New files are uploaded to Telegram without encryption.'
       : 'Durum: Kapalı — Yeni dosyalar Telegram\'a şifresiz gönderiliyor.');
-  $('badgeMode').textContent = m ? (m.mode === 'rclone' ? 'WinFsp + rclone' : 'WebDAV (50 MB)') : '—';
+  $('badgeMode').textContent = m
+    ? (m.mode === 'rclone' ? `WinFsp + rclone (${m.cacheMode || s.cacheMode || 'minimal'})` : 'WebDAV (50 MB)')
+    : '—';
   $('stFiles').textContent = (s.stats?.files || 0).toLocaleString();
   $('stEnc').textContent = (s.stats?.encrypted || 0).toLocaleString();
   $('stDirs').textContent = (s.stats?.dirs || 0).toLocaleString();
@@ -360,12 +364,14 @@ function render(s) {
   $('alertComp').classList.toggle('hidden', !!(s.winfsp && s.hasRclone));
   if (s.channel) $('chTitle').textContent = s.channel;
 
-  if (document.activeElement !== $('chkEncEnabled')) $('chkEncEnabled').checked = !!encOn;
-  if (document.activeElement !== $('optAutoMount')) $('optAutoMount').checked = !!s.autoMount;
-  if (document.activeElement !== $('optAutoStart')) $('optAutoStart').checked = !!s.autoStart;
-  if (document.activeElement !== $('optCacheMode')) $('optCacheMode').value = s.cacheMode || 'minimal';
-  if (document.activeElement !== $('optCache')) $('optCache').value = s.cacheSizeGB || 10;
-  if (document.activeElement !== $('optCacheDir')) $('optCacheDir').value = s.cacheDir || '';
+  if (!encDirty) $('chkEncEnabled').checked = !!encOn;
+  if (!settingsDirty) {
+    $('optAutoMount').checked = !!s.autoMount;
+    $('optAutoStart').checked = !!s.autoStart;
+    $('optCacheMode').value = s.cacheMode || 'minimal';
+    $('optCache').value = s.cacheSizeGB || 10;
+    $('optCacheDir').value = s.cacheDir || '';
+  }
 
   const du = s.directUpload;
   const duActive = !!(du && du.active);
@@ -508,8 +514,19 @@ $('btnPassOnayla').onclick = async () => {
 document.querySelectorAll('.nav').forEach((b) => b.addEventListener('click', () => {
   document.querySelectorAll('.nav').forEach((x) => x.classList.toggle('active', x === b));
   currentView = b.dataset.view;
+  if (currentView !== 'ayarlar') settingsDirty = false;
+  if (currentView !== 'sifreleme') encDirty = false;
   if (state) render(state);
 }));
+
+['optAutoMount', 'optAutoStart', 'optCacheMode', 'optCache', 'optCacheDir'].forEach((id) => {
+  const el = $(id);
+  if (el) {
+    el.addEventListener('change', () => { settingsDirty = true; });
+    el.addEventListener('input', () => { settingsDirty = true; });
+  }
+});
+$('chkEncEnabled').addEventListener('change', () => { encDirty = true; });
 
 $('btnBagla').onclick = async () => {
   toast('Bağlanıyor...');
@@ -529,6 +546,7 @@ $('btnAyir').onclick = () => run($('btnAyir'), () => goApp().Unmount());
 $('btnEncSave').onclick = async () => {
   const ok = await run($('btnEncSave'), () => goApp().ConfigureEncryption($('chkEncEnabled').checked, $('inpEncPass').value));
   if (ok !== null) {
+    encDirty = false;
     $('inpEncPass').value = '';
     toast('Kaydedildi / Saved.');
   }
@@ -540,7 +558,10 @@ $('btnUpdateDownload').onclick = () => {
 };
 $('btnPickCache').onclick = async () => {
   const dir = await run($('btnPickCache'), () => goApp().PickCacheDir());
-  if (dir) $('optCacheDir').value = dir;
+  if (dir) {
+    $('optCacheDir').value = dir;
+    settingsDirty = true;
+  }
 };
 $('btnClearCache').onclick = async () => {
   const ok = await run($('btnClearCache'), () => goApp().ClearCache());
@@ -555,7 +576,10 @@ $('btnCheckUpdate').onclick = async () => {
 };
 $('btnAyarKaydet').onclick = async () => {
   const ok = await run($('btnAyarKaydet'), () => goApp().SaveSettings($('optAutoMount').checked, $('optAutoStart').checked, Number($('optCache').value), $('optCacheDir').value, $('optCacheMode').value));
-  if (ok !== null) toast(state?.lang === 'en' ? 'Saved. Remount drive if you changed Write Mode.' : 'Kaydedildi. Yazma Modu değiştiyse sürücüyü ayırıp tekrar bağlayın.');
+  if (ok !== null) {
+    settingsDirty = false;
+    toast(state?.lang === 'en' ? 'Saved. Remount drive if you changed Write Mode.' : 'Kaydedildi. Yazma Modu değiştiyse sürücüyü ayırıp tekrar bağlayın.');
+  }
 };
 
 $('btnYedekle').onclick = async () => {

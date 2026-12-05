@@ -52,8 +52,9 @@ type EncryptionState struct {
 type Server struct {
 	index         *index.Store
 	storage       StorageBackend
-	tmpDir        string
-	token         string
+	tmpMu  sync.RWMutex
+	tmpDir string
+	token  string
 	logFn         func(string)
 	onActivity    func()
 	getEncryption func() EncryptionState
@@ -98,6 +99,22 @@ func (s *Server) Start() (int, error) {
 }
 
 func (s *Server) Port() int { return s.port }
+
+func (s *Server) SetTempDir(dir string) {
+	if dir == "" {
+		return
+	}
+	_ = os.MkdirAll(dir, 0o755)
+	s.tmpMu.Lock()
+	s.tmpDir = dir
+	s.tmpMu.Unlock()
+}
+
+func (s *Server) getTempDir() string {
+	s.tmpMu.RLock()
+	defer s.tmpMu.RUnlock()
+	return s.tmpDir
+}
 
 func (s *Server) Close() error {
 	if s.httpSrv != nil {
@@ -425,7 +442,7 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request, p string) {
 		decStream, err = crypto.NewCTRStreamAt(enc.MasterKey, nd.Enc, start)
 		if err != nil {
 			if s.logFn != nil {
-				s.logFn(fmt.Sprintf("Yükleme hatası (%s): %v", p, err))
+				s.logFn(fmt.Sprintf("Şifre çözme hatası (%s): %v", p, err))
 			}
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -508,7 +525,7 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 		encMeta, err = crypto.NewFileEncMeta()
 		if err != nil {
 			if s.logFn != nil {
-				s.logFn(fmt.Sprintf("Yükleme hatası (%s): %v", p, err))
+				s.logFn(fmt.Sprintf("Şifreleme hatası (%s): %v", p, err))
 			}
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -516,7 +533,7 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 		encStream, err = crypto.NewCTRStreamAt(encState.MasterKey, encMeta, 0)
 		if err != nil {
 			if s.logFn != nil {
-				s.logFn(fmt.Sprintf("Yükleme hatası (%s): %v", p, err))
+				s.logFn(fmt.Sprintf("Şifreleme hatası (%s): %v", p, err))
 			}
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -555,7 +572,7 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 		oldParts, err := s.index.PutFile(p, sz, []index.Part{{MsgID: msgID, Size: sz}}, encMeta)
 		if err != nil {
 			if s.logFn != nil {
-				s.logFn(fmt.Sprintf("Yükleme hatası (%s): %v", p, err))
+				s.logFn(fmt.Sprintf("İndeks yazma hatası (%s): %v", p, err))
 			}
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -586,10 +603,11 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 		if curFile != nil {
 			_ = curFile.Close()
 		}
-		if err := os.MkdirAll(s.tmpDir, 0o755); err != nil {
+		tmpDir := s.getTempDir()
+		if err := os.MkdirAll(tmpDir, 0o755); err != nil {
 			return err
 		}
-		fn := filepath.Join(s.tmpDir, fmt.Sprintf("%s.%d.part", idHex, len(tempFiles)))
+		fn := filepath.Join(tmpDir, fmt.Sprintf("%s.%d.part", idHex, len(tempFiles)))
 		f, err := os.Create(fn)
 		if err != nil {
 			return err
@@ -622,6 +640,9 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 				}
 				take := int(min64(int64(len(chunk)-off), PartSize-curSize))
 				if _, err := curFile.Write(chunk[off : off+take]); err != nil {
+					if s.logFn != nil {
+						s.logFn(fmt.Sprintf("Geçici yazma hatası (%s): %v", p, err))
+					}
 					_ = curFile.Close()
 					s.untrack(tRecv)
 					cleanup()
@@ -642,6 +663,9 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 			break
 		}
 		if readErr != nil {
+			if s.logFn != nil {
+				s.logFn(fmt.Sprintf("Akış okuma hatası (%s): %v", p, readErr))
+			}
 			if curFile != nil {
 				_ = curFile.Close()
 			}
@@ -690,6 +714,9 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 			s.updateDone(tUp, baseSent+done)
 		})
 		if err != nil {
+			if s.logFn != nil {
+				s.logFn(fmt.Sprintf("Yükleme hatası (%s): %v", p, err))
+			}
 			var rollback []int
 			for _, pt := range parts {
 				rollback = append(rollback, pt.MsgID)
@@ -773,7 +800,17 @@ func (s *Server) handleMoveCopy(w http.ResponseWriter, r *http.Request, p string
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	dst := index.Norm(u.Path)
+	dstPath := u.Path
+	if s.token != "" {
+		prefix := "/" + s.token
+		if dstPath == prefix || strings.HasPrefix(dstPath, prefix+"/") {
+			dstPath = strings.TrimPrefix(dstPath, prefix)
+			if dstPath == "" {
+				dstPath = "/"
+			}
+		}
+	}
+	dst := index.Norm(dstPath)
 	overwrite := strings.ToUpper(r.Header.Get("Overwrite")) != "F"
 	existed := s.index.Get(dst) != nil
 	var removed []index.Part

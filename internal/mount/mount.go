@@ -43,22 +43,27 @@ type Mounter struct {
 	logFn            func(string)
 	onUnexpectedExit func()
 
-	cmd    *exec.Cmd
-	job    *jobGuard
-	mode   string
-	letter string
+	cmd       *exec.Cmd
+	job       *jobGuard
+	mode      string
+	cacheMode string
+	letter    string
 }
 
 func NewMounter(binDir, cacheDir string, logFn func(string), onUnexpectedExit func()) *Mounter {
 	_ = os.MkdirAll(binDir, 0o755)
 	_ = os.MkdirAll(cacheDir, 0o755)
-	return &Mounter{
+	m := &Mounter{
 		binDir:           binDir,
 		cacheDir:         cacheDir,
 		logFn:            logFn,
 		onUnexpectedExit: onUnexpectedExit,
 		job:              newJobGuard(),
 	}
+	if n := cleanupOrphanedRclone(m.RclonePath()); n > 0 && logFn != nil {
+		logFn(fmt.Sprintf("Önceki oturumdan kalan %d sahipsiz rclone işlemi temizlendi.", n))
+	}
+	return m
 }
 
 func (m *Mounter) RclonePath() string {
@@ -106,6 +111,12 @@ func (m *Mounter) Status() (letter, mode string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.letter, m.mode
+}
+
+func (m *Mounter) ActiveCacheMode() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.cacheMode
 }
 
 // DownloadRclone downloads official rclone.exe from downloads.rclone.org into binDir.
@@ -227,6 +238,14 @@ func (m *Mounter) Mount(letter string, port int, token string, cacheSizeGB int, 
 		letter = "T"
 	}
 	if DriveExists(letter) {
+		if n := cleanupOrphanedRclone(m.RclonePath()); n > 0 {
+			if m.logFn != nil {
+				m.logFn(fmt.Sprintf("Sahipsiz %d rclone işlemi kapatıldı, sürücü yeniden deneniyor...", n))
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+	}
+	if DriveExists(letter) {
 		return "", "", fmt.Errorf("%s: sürücü harfi zaten kullanımda", letter)
 	}
 	if m.HasRclone() && WinFspInstalled() {
@@ -288,7 +307,9 @@ func (m *Mounter) mountRclone(letter string, port int, token string, cacheSizeGB
 		return "", "", fmt.Errorf("rclone başlatılamadı: %w", err)
 	}
 	if m.job != nil && cmd.Process != nil {
-		m.job.AssignPID(cmd.Process.Pid)
+		if jerr := m.job.AssignPID(cmd.Process.Pid); jerr != nil && m.logFn != nil {
+			m.logFn("Uyarı: rclone işlem korumasına eklenemedi: " + jerr.Error())
+		}
 	}
 
 	m.mu.Lock()
@@ -326,6 +347,7 @@ func (m *Mounter) mountRclone(letter string, port int, token string, cacheSizeGB
 		if wasCurrent {
 			m.cmd = nil
 			m.mode = ""
+			m.cacheMode = ""
 			m.letter = ""
 		}
 		m.mu.Unlock()
@@ -343,6 +365,7 @@ func (m *Mounter) mountRclone(letter string, port int, token string, cacheSizeGB
 		if DriveExists(letter) {
 			m.mu.Lock()
 			m.mode = "rclone"
+			m.cacheMode = cacheMode
 			m.letter = letter
 			m.mu.Unlock()
 			return letter, "rclone", nil
@@ -379,6 +402,7 @@ func (m *Mounter) Unmount() error {
 	cmd := m.cmd
 	m.cmd = nil
 	m.mode = ""
+	m.cacheMode = ""
 	m.letter = ""
 	m.mu.Unlock()
 

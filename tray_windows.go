@@ -3,9 +3,13 @@
 package main
 
 import (
+	"sync"
+
 	"fyne.io/systray"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
+
+var stopTrayOnce sync.Once
 
 func (a *App) startTray() {
 	go systray.Run(func() {
@@ -40,5 +44,7 @@ func (a *App) startTray() {
 }
 
 func (a *App) stopTray() {
-	systray.Quit()
+	stopTrayOnce.Do(func() {
+		systray.Quit()
+	})
 }
