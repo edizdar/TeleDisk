@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	AppVersion       = "1.0.7"
+	AppVersion       = "1.0.8"
 	GitHubReleaseAPI = "https://api.github.com/repos/edizdar/TeleDisk/releases/latest"
 )
 

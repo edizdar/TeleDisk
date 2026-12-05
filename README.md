@@ -33,7 +33,7 @@
   * Klasör/dosya indeksi Telegram'daki özel kanalınıza **AES-256-GCM** ile bütünlük korumalı ve şifreli olarak yedeklenir.
 * **Windows DPAPI Koruması:** Telegram oturumu, API Hash ve şifreleme parolası diske asla düz metin olarak yazılmaz; Windows `CryptProtectData` (DPAPI) ile kullanıcıya özel şifrelenir.
 * **Sıfır Sunucu / Sıfır Veritabanı:** PostgreSQL, Docker veya harici sunucu gerekmez; tüm verileriniz kendi özel Telegram kanalınızda (`TeleDisk Depo`) saklanır.
-* **Sınırsız Dosya Boyutu & Sıfır Disk Alanı Yükleme:** 2 GB üstü dosyaları otomatik 1900 MB parçalara böler. Uygulama içindeki **Doğrudan Dosya / Klasör Yükle** özelliğiyle 100 GB'lık klasörleri bile `C:` diskinizden **0 MB** alan harcamadan akışla yükleyebilirsiniz. Tarayıcıdan doğrudan `T:` sürücüsüne indirilen dosyalar ise Telegram'a yüklendikten **~10 saniye sonra** önbellekten otomatik silinir.
+* **Sınırsız Dosya Boyutu & Sıfır Kuyruk Birikimi:** 2 GB üstü dosyaları otomatik 1900 MB parçalara böler. Windows Gezgini'nden kopyala–yapıştır/taşıma yaparken `--webdav-vendor=rclone` + `--vfs-cache-mode=minimal` ile dosyalar **tek tek akışla** yüklenir; tek diskiniz (`C:`) olsa ve az yer kalsa bile 50 GB+ klasör taşırken önbellek birikmez. Ayrıca uygulama içindeki **Doğrudan Dosya / Klasör Yükle** ile 0 MB yerel alan harcayarak toplu yükleme yapabilirsiniz.
 * **Otomatik Güncelleme Bildirimi:** Yeni sürüm yayınlandığında uygulama açılışta GitHub üzerinden kontrol ederek tek tıkla bildirim gösterir.
 * **Çift Dil (TR / EN) ve Responsive Arayüz:** Uygulama içinden anında Türkçe veya İngilizce geçişi yapılabilir.
 
@@ -84,7 +84,7 @@ wails build -clean -platform windows/amd64 -ldflags "-s -w"
   * Directory index backups pinned in your private Telegram channel are authenticated and encrypted with **AES-256-GCM**.
 * **Windows DPAPI Secret Protection:** Telegram session, API Hash, and encryption passphrase are encrypted at rest using Windows `CryptProtectData`.
 * **Zero Server / Zero Database:** No PostgreSQL, Docker, or external backend required; everything lives in your private Telegram channel (`TeleDisk Depo`).
-* **Unlimited File Size & Zero-Disk Direct Upload:** Automatically splits files over 2 GB into 1900 MB chunks. Use the built-in **Direct File / Folder Upload** to stream 100+ GB folders straight to Telegram with **0 MB local disk usage**. Files downloaded directly into `T:` from a browser are automatically purged from local cache within **~10 seconds** after upload completes.
+* **Unlimited File Size & Zero Cache Backlog:** Automatically splits files over 2 GB into 1900 MB chunks. Windows Explorer copy/paste/move into `T:` streams files **one at a time** via `--webdav-vendor=rclone` + `--vfs-cache-mode=minimal`, so even moving 50 GB+ from a nearly-full single `C:` drive will not build up a multi-GB cache backlog. You can also use **Direct File / Folder Upload** for 0 MB local disk usage.
 * **Update Notifications:** Automatically checks GitHub Releases on startup and notifies you when a newer version is available.
 * **Bilingual (TR / EN) & Responsive UI:** Instant language switching inside the app.
 

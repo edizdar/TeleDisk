@@ -160,3 +160,72 @@ func TestWebDAVEncryptedEndToEnd(t *testing.T) {
 		t.Fatalf("DELETE failed (status %d, blobs=%d)", resp.StatusCode, len(store.blobs))
 	}
 }
+
+func TestWebDAVChunkedPutStream(t *testing.T) {
+	dir := t.TempDir()
+	tmpDir := filepath.Join(dir, "tmp")
+	idx := index.NewStore(filepath.Join(dir, "index.json"), nil)
+	salt, _ := crypto.GenerateSaltHex(16)
+	mk, _ := crypto.DeriveMasterKey("chunked-stream-key", salt)
+	store := &mockStorage{
+		next: 200,
+		blobs: make(map[int]struct {
+			name string
+			data []byte
+		}),
+	}
+	token := "chunked-secret-token"
+	srv := NewServer(idx, store, tmpDir, token, nil, nil, func() EncryptionState {
+		return EncryptionState{Enabled: true, MasterKey: mk}
+	})
+	port, err := srv.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	payload := bytes.Repeat([]byte("Chunked PutStream streaming test payload — 0 cache backlog! "), 40)
+	pr, pw := io.Pipe()
+	go func() {
+		_, _ = pw.Write(payload)
+		_ = pw.Close()
+	}()
+
+	req, err := http.NewRequest(http.MethodPut, fmt.Sprintf("http://127.0.0.1:%d/streamed.bin", port), pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.ContentLength = -1 // Force HTTP/1.1 Transfer-Encoding: chunked (rclone PutStream)
+	req.Header.Set("Authorization", "Bearer "+token)
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("chunked PUT expected 201, got %d", resp.StatusCode)
+	}
+
+	// Verify tmpDir has zero leftover temp files
+	entries, err := os.ReadDir(tmpDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected 0 leftover temp files, found %d", len(entries))
+	}
+
+	// Verify GET returns exact decrypted plaintext
+	getReq, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/streamed.bin", port), nil)
+	getReq.Header.Set("Authorization", "Bearer "+token)
+	getResp, err := http.DefaultClient.Do(getReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(getResp.Body)
+	_ = getResp.Body.Close()
+	if getResp.StatusCode != http.StatusOK || !bytes.Equal(got, payload) {
+		t.Fatalf("chunked GET mismatch (status %d, len %d vs %d)", getResp.StatusCode, len(got), len(payload))
+	}
+}
