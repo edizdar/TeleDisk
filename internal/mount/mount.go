@@ -36,22 +36,6 @@ func WinFspInstalled() bool {
 	return false
 }
 
-func DriveExists(letter string) bool {
-	_, err := os.Stat(letter + `:\`)
-	return err == nil
-}
-
-func FreeLetters(skip string) []string {
-	var free []string
-	for c := 'D'; c <= 'Z'; c++ {
-		l := string(c)
-		if l == skip || !DriveExists(l) {
-			free = append(free, l)
-		}
-	}
-	return free
-}
-
 type Mounter struct {
 	mu               sync.Mutex
 	binDir           string
@@ -240,6 +224,7 @@ func (m *Mounter) mountRclone(letter string, port int, token string, cacheSizeGB
 	}
 	args := []string{
 		"mount", ":webdav:", letter + ":",
+		"--network-mode",
 		fmt.Sprintf("--webdav-url=http://127.0.0.1:%d/", port),
 		fmt.Sprintf("--webdav-bearer-token=%s", token),
 		"--webdav-vendor=other",
