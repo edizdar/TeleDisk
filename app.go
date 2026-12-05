@@ -112,6 +112,7 @@ type App struct {
 
 	backupTimer *time.Timer
 	backingUp   bool
+	quitting    bool
 }
 
 func NewApp() *App {
@@ -151,12 +152,35 @@ func NewApp() *App {
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	a.startTray()
 	go func() {
 		a.resume()
 	}()
 }
 
+func (a *App) beforeClose(ctx context.Context) bool {
+	a.mu.Lock()
+	q := a.quitting
+	a.mu.Unlock()
+	if q {
+		return false
+	}
+	runtime.WindowHide(ctx)
+	return true
+}
+
+func (a *App) QuitFromTray() {
+	a.mu.Lock()
+	a.quitting = true
+	a.mu.Unlock()
+	a.stopTray()
+	if a.ctx != nil {
+		runtime.Quit(a.ctx)
+	}
+}
+
 func (a *App) shutdown(_ context.Context) {
+	a.stopTray()
 	_ = a.mounter.Unmount()
 	if a.srv != nil {
 		_ = a.srv.Close()

@@ -50,6 +50,10 @@ export function PrepareComponents() {
   return window['go']['main']['App']['PrepareComponents']();
 }
 
+export function QuitFromTray() {
+  return window['go']['main']['App']['QuitFromTray']();
+}
+
 export function SaveAPI(arg1, arg2) {
   return window['go']['main']['App']['SaveAPI'](arg1, arg2);
 }
