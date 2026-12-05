@@ -52,6 +52,8 @@
 5. **Adım 4 — Bileşenler ve Sürücü Bağlama:**
    * **Kurulumu Tamamla ve Sürücüyü Bağla** butonuna tıklayın. `rclone` veya `WinFsp` eksikse uygulama bunları otomatik olarak resmi kaynaklarından indirip kurar (WinFsp kurulumunda Windows yönetici iznini onaylayın) ve seçtiğiniz sürücüyü (`T:`) Windows Gezgini'nde açar.
 
+> **Önemli Not:** `TeleDisk.exe` kapatıldığında sanal disk (`T:`) bilgisayarınızda görünmez; diske erişmek için uygulamanın açık olması gerekir. Bilgisayar açıldığında otomatik çalışması için **Ayarlar → Bilgisayar açıldığında TeleDisk'i otomatik başlat** seçeneğini açabilirsiniz.
+
 ---
 
 ### Kaynak Koddan Derleme
@@ -97,6 +99,8 @@ wails build -clean -platform windows/amd64 -ldflags "-s -w"
    * Enable **AES-256 encryption** with a strong passphrase (min. 6 characters) for full privacy, or leave unencrypted if you want to view files directly inside Telegram on mobile.
 5. **Step 4 — Auto-Prepare & Mount:**
    * Click **Finish Setup & Mount Drive**. TeleDisk automatically fetches official `rclone` and `WinFsp` if needed (approve the Windows UAC prompt for WinFsp) and opens your mounted drive (`T:`) in File Explorer.
+
+> **Important Note:** When `TeleDisk.exe` is closed, the virtual drive (`T:`) will no longer appear in File Explorer. Keep TeleDisk running while accessing your files — you can enable **Settings → Start TeleDisk automatically with Windows** for convenience.
 
 ---
 

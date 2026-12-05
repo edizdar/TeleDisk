@@ -73,6 +73,8 @@ const I18N = {
     encCheck: 'Yeni yüklenen tüm dosyaları ve indeks yedeğini AES-256 ile şifrele',
     save: 'Kaydet',
     autoMountLbl: 'Uygulama açıldığında sürücüyü otomatik bağla',
+    autoStartLbl: 'Bilgisayar açıldığında TeleDisk\'i otomatik başlat',
+    closeNote: 'Not: TeleDisk kapatıldığında sanal disk bilgisayarınızda görünmez; diske erişmek için uygulamanın açık olması gerekir (Ayarlar\'dan Windows ile otomatik başlatmayı açabilirsiniz).',
     cacheLbl: 'Yerel Önbellek Limiti (GB)',
     backupBtn: 'İndeksi Yedekle',
     dataDirBtn: 'Veri Klasörünü Aç',
@@ -142,6 +144,8 @@ const I18N = {
     encCheck: 'Encrypt all new uploads and index backups with AES-256',
     save: 'Save',
     autoMountLbl: 'Auto-mount drive on startup',
+    autoStartLbl: 'Start TeleDisk automatically with Windows',
+    closeNote: 'Note: When TeleDisk is closed, the virtual drive will not appear in File Explorer. Keep TeleDisk open to access the drive (you can enable auto-start with Windows in Settings).',
     cacheLbl: 'Local Cache Limit (GB)',
     backupBtn: 'Backup Index Now',
     dataDirBtn: 'Open Data Folder',
@@ -298,6 +302,7 @@ function render(s) {
 
   if (document.activeElement !== $('chkEncEnabled')) $('chkEncEnabled').checked = !!encOn;
   if (document.activeElement !== $('optAutoMount')) $('optAutoMount').checked = !!s.autoMount;
+  if (document.activeElement !== $('optAutoStart')) $('optAutoStart').checked = !!s.autoStart;
   if (document.activeElement !== $('optCache')) $('optCache').value = s.cacheSizeGB || 10;
 
   const act = $('activityList');
@@ -448,7 +453,7 @@ $('btnEncSave').onclick = async () => {
 };
 
 $('btnAyarKaydet').onclick = async () => {
-  const ok = await run($('btnAyarKaydet'), () => goApp().SaveSettings($('optAutoMount').checked, Number($('optCache').value)));
+  const ok = await run($('btnAyarKaydet'), () => goApp().SaveSettings($('optAutoMount').checked, $('optAutoStart').checked, Number($('optCache').value)));
   if (ok !== null) toast('Kaydedildi / Saved.');
 };
 

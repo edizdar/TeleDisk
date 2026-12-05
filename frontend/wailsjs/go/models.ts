@@ -80,6 +80,7 @@ export namespace main {
 	    letter: string;
 	    cacheSizeGB: number;
 	    autoMount: boolean;
+	    autoStart: boolean;
 	    freeLetters: string[];
 	    winfsp: boolean;
 	    hasRclone: boolean;
@@ -107,6 +108,7 @@ export namespace main {
 	        this.letter = source["letter"];
 	        this.cacheSizeGB = source["cacheSizeGB"];
 	        this.autoMount = source["autoMount"];
+	        this.autoStart = source["autoStart"];
 	        this.freeLetters = source["freeLetters"];
 	        this.winfsp = source["winfsp"];
 	        this.hasRclone = source["hasRclone"];

@@ -19,6 +19,7 @@ import (
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
+	"teledisk/internal/autostart"
 	"teledisk/internal/crypto"
 	"teledisk/internal/index"
 	"teledisk/internal/mount"
@@ -77,6 +78,7 @@ type AppState struct {
 	Letter      string              `json:"letter"`
 	CacheSizeGB int                 `json:"cacheSizeGB"`
 	AutoMount   bool                `json:"autoMount"`
+	AutoStart   bool                `json:"autoStart"`
 	FreeLetters []string            `json:"freeLetters"`
 	WinFsp      bool                `json:"winfsp"`
 	HasRclone   bool                `json:"hasRclone"`
@@ -299,6 +301,7 @@ func (a *App) GetState() AppState {
 		Letter:      a.cfg.Letter,
 		CacheSizeGB: a.cfg.CacheSizeGB,
 		AutoMount:   a.cfg.AutoMount,
+		AutoStart:   autostart.IsEnabled(),
 		FreeLetters: mount.FreeLetters(letter),
 		WinFsp:      mount.WinFspInstalled(),
 		HasRclone:   a.mounter.HasRclone(),
@@ -790,12 +793,15 @@ func (a *App) OpenDataDir() {
 	_ = exec.Command("explorer.exe", a.dataDir).Start()
 }
 
-func (a *App) SaveSettings(autoMount bool, cacheSizeGB int) error {
+func (a *App) SaveSettings(autoMount bool, autoStart bool, cacheSizeGB int) error {
 	if cacheSizeGB < 1 {
 		cacheSizeGB = 1
 	}
 	if cacheSizeGB > 500 {
 		cacheSizeGB = 500
+	}
+	if err := autostart.SetEnabled(autoStart); err != nil {
+		return fmt.Errorf("başlangıç ayarı kaydedilemedi: %w", err)
 	}
 	a.mu.Lock()
 	a.cfg.AutoMount = autoMount
