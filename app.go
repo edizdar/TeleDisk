@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	AppVersion       = "1.0.6"
+	AppVersion       = "1.0.7"
 	GitHubReleaseAPI = "https://api.github.com/repos/edizdar/TeleDisk/releases/latest"
 )
 
@@ -898,9 +898,12 @@ func (a *App) ClearCache() error {
 	if err := a.mounter.ClearCache(); err != nil {
 		return err
 	}
-	// Eski cache/vfs klasörü kaldıysa onu da temizle
+	// Aktif ve eski tüm önbellek / geçici klasörleri temizle
+	_ = os.RemoveAll(filepath.Join(a.mounter.CacheDir(), "temp"))
 	_ = os.RemoveAll(filepath.Join(a.dataDir, "cache", "vfs"))
 	_ = os.RemoveAll(filepath.Join(a.dataDir, "cache", "vfsMeta"))
+	_ = os.RemoveAll(filepath.Join(a.dataDir, "rclone-cache"))
+	_ = os.RemoveAll(filepath.Join(a.dataDir, "temp"))
 	a.log("Yerel önbellek temizlendi.")
 	return nil
 }

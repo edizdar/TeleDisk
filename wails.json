@@ -12,7 +12,7 @@
   },
   "info": {
     "productName": "TeleDisk",
-    "productVersion": "1.0.6",
+    "productVersion": "1.0.7",
     "copyright": "Copyright (c) 2026 Erol Dizdar — MIT License",
     "comments": "End-to-End AES-256 Encrypted Telegram Virtual Drive for Windows"
   }
