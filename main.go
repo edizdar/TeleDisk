@@ -20,7 +20,7 @@ func main() {
 	app := NewApp()
 
 	err := wails.Run(&options.App{
-		Title:            "TeleDisk — Şifreli Telegram Sanal Diski",
+		Title:            "TeleDisk v" + AppVersion + " — Şifreli Telegram Sanal Diski",
 		Width:            1020,
 		Height:           710,
 		MinWidth:         780,

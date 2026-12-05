@@ -34,6 +34,9 @@ const I18N = {
     tabTel: 'Telefon Numarası',
     qrLoading: 'QR kod hazırlanıyor...',
     wiz2QrTitle: 'Adım 2 / 4 — QR Kodu Okutun',
+    wiz2Qr1: 'Telefonunuzda <b>Telegram</b> uygulamasını açın.',
+    wiz2Qr2: '<b>Ayarlar → Cihazlar → Masaüstü Cihaz Bağla</b> yolunu izleyin.',
+    wiz2Qr3: 'Kamerayı soldaki QR koda okutun; otomatik 3. adıma geçilir.',
     backApi: '← API Bilgilerini Değiştir',
     wiz2TelTitle: 'Adım 2 / 4 — Telefon Numarası',
     phoneLbl: 'Ülke kodu ile telefon numaranız',
@@ -58,6 +61,7 @@ const I18N = {
     encWarn: 'Bu parolayı unutursanız şifreli dosyalarınızı geri açamazsınız. Güvenli bir yere not alın.',
     wiz3Next: 'Kaydet ve 4. Adıma Geç →',
     wiz4Title: 'Adım 4 / 4 — Bileşenler ve Sürücü Bağlama',
+    compAlert: '<b>Tam Mod Bileşenleri (rclone + WinFsp):</b> 50 MB dosya sınırını kaldırmak için tek tıkla resmi kaynaklarından indirip kurabilirsiniz.',
     prepareBtn: 'Otomatik Hazırla',
     compOk: '✓ rclone ve WinFsp hazır — sınırsız dosya boyutu destekleniyor.',
     letterLbl: 'Sürücü Harfi',
@@ -86,6 +90,7 @@ const I18N = {
     clearCache: 'Önbelleği Temizle',
     checkUpdate: 'Güncellemeleri Denetle',
     downloadUpdate: 'İndir ↗',
+    versionLbl: 'Sürüm',
     backupBtn: 'İndeksi Yedekle',
     dataDirBtn: 'Veri Klasörünü Aç',
     logoutBtn: 'Hesaptan Çıkış Yap',
@@ -115,6 +120,9 @@ const I18N = {
     tabTel: 'Phone Number',
     qrLoading: 'Generating QR code...',
     wiz2QrTitle: 'Step 2 / 4 — Scan QR Code',
+    wiz2Qr1: 'Open <b>Telegram</b> on your phone.',
+    wiz2Qr2: 'Go to <b>Settings → Devices → Link Desktop Device</b>.',
+    wiz2Qr3: 'Scan the QR code on the left; you will advance to Step 3 automatically.',
     backApi: '← Change API Keys',
     wiz2TelTitle: 'Step 2 / 4 — Phone Number',
     phoneLbl: 'Phone number with country code',
@@ -139,6 +147,7 @@ const I18N = {
     encWarn: 'If you forget this passphrase, encrypted files cannot be recovered. Store it safely.',
     wiz3Next: 'Save & Continue to Step 4 →',
     wiz4Title: 'Step 4 / 4 — Components & Mount Drive',
+    compAlert: '<b>Full Mode Components (rclone + WinFsp):</b> Click once to download and install from official sources to remove the 50 MB limit.',
     prepareBtn: 'Auto-Install Components',
     compOk: '✓ rclone & WinFsp ready — unlimited file sizes supported.',
     letterLbl: 'Drive Letter',
@@ -167,6 +176,7 @@ const I18N = {
     clearCache: 'Clear Cache',
     checkUpdate: 'Check for Updates',
     downloadUpdate: 'Download ↗',
+    versionLbl: 'Version',
     backupBtn: 'Backup Index Now',
     dataDirBtn: 'Open Data Folder',
     logoutBtn: 'Sign Out',
@@ -238,6 +248,12 @@ function render(s) {
   $('navMenu').classList.toggle('hidden', !showDashboard);
   $('userBox').innerHTML = s.user ? '<b></b>' : '';
   if (s.user) $('userBox').querySelector('b').textContent = s.user.name || s.user.phone;
+  if (s.version) {
+    const v = `v${s.version}`;
+    $('appVer').textContent = v;
+    $('footerVer').textContent = `TeleDisk ${v}`;
+    $('settingsVer').textContent = v;
+  }
 
   const upd = s.update;
   const hasUpd = !!(upd && upd.available);
@@ -319,8 +335,15 @@ function render(s) {
   populateLetters($('selLetter'), s);
 
   const encOn = s.encryption && s.encryption.enabled;
-  $('badgeEnc').textContent = encOn ? '🔒 AES-256' : '🔓 Unencrypted';
+  $('badgeEnc').textContent = encOn ? '🔒 AES-256' : (s.lang === 'en' ? '🔓 Unencrypted' : '🔓 Şifresiz');
   $('badgeEnc').classList.toggle('ok', !!encOn);
+  $('encStatusText').textContent = encOn
+    ? (s.lang === 'en'
+      ? `Status: ACTIVE — New uploads and index backups are encrypted with AES-256 (${s.stats?.encrypted || 0} encrypted files).`
+      : `Durum: AKTİF — Yeni yüklenen dosyalar ve indeks yedeği AES-256 ile şifreleniyor (${s.stats?.encrypted || 0} şifreli dosya).`)
+    : (s.lang === 'en'
+      ? 'Status: Off — New files are uploaded to Telegram without encryption.'
+      : 'Durum: Kapalı — Yeni dosyalar Telegram\'a şifresiz gönderiliyor.');
   $('badgeMode').textContent = m ? (m.mode === 'rclone' ? 'WinFsp + rclone' : 'WebDAV (50 MB)') : '—';
   $('stFiles').textContent = (s.stats?.files || 0).toLocaleString();
   $('stEnc').textContent = (s.stats?.encrypted || 0).toLocaleString();

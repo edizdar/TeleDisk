@@ -11,7 +11,7 @@
   <div class="brand">
     <div class="logo">TD</div>
     <div>
-      <b>TeleDisk</b>
+      <b>TeleDisk <span class="ver-badge" id="appVer">v1.0.9</span></b>
       <small data-i18n="subtitle">AES-256 Şifreli Disk</small>
     </div>
   </div>
@@ -27,7 +27,7 @@
   </div>
   <div class="user-box" id="userBox"></div>
   <footer>
-    <span>&copy; 2026 <b>Erol Dizdar</b></span><br>
+    <span id="footerVer">TeleDisk v1.0.9</span> · &copy; 2026 <b>Erol Dizdar</b><br>
     <a href="#" id="lnkDevSite" class="dev-link">www.eroldizdar.tr</a><br>
     <span data-i18n="footerMeta">Sıfır Telemetri · DPAPI + AES-256</span>
   </footer>
@@ -94,9 +94,9 @@
         <div>
           <h2 data-i18n="wiz2QrTitle">Adım 2 / 4 — QR Kodu Okutun</h2>
           <ol class="steps">
-            <li data-i18n="wiz2Qr1">Telefonunuzda <b>Telegram</b> uygulamasını açın.</li>
-            <li data-i18n="wiz2Qr2"><b>Ayarlar → Cihazlar → Masaüstü Cihaz Bağla</b> yolunu izleyin.</li>
-            <li data-i18n="wiz2Qr3">Kamerayı soldaki QR koda okutun; otomatik 3. adıma geçilir.</li>
+            <li data-i18n-html="wiz2Qr1">Telefonunuzda <b>Telegram</b> uygulamasını açın.</li>
+            <li data-i18n-html="wiz2Qr2"><b>Ayarlar → Cihazlar → Masaüstü Cihaz Bağla</b> yolunu izleyin.</li>
+            <li data-i18n-html="wiz2Qr3">Kamerayı soldaki QR koda okutun; otomatik 3. adıma geçilir.</li>
           </ol>
           <div class="actions">
             <button class="secondary" id="btnWiz2Back" data-i18n="backApi">← API Bilgilerini Değiştir</button>
@@ -163,7 +163,7 @@
     <div class="card wiz-panel hidden" id="wizStep4">
       <h2 data-i18n="wiz4Title">Adım 4 / 4 — Bileşenler ve Sürücü Bağlama</h2>
       <div class="alert hidden" id="wizCompAlert">
-        <span data-i18n="compAlert"><b>Tam Mod Bileşenleri (rclone + WinFsp):</b> 50 MB dosya sınırını kaldırmak için tek tıkla resmi kaynaklarından indirip kurabilirsiniz.</span>
+        <span data-i18n-html="compAlert"><b>Tam Mod Bileşenleri (rclone + WinFsp):</b> 50 MB dosya sınırını kaldırmak için tek tıkla resmi kaynaklarından indirip kurabilirsiniz.</span>
         <button class="primary" id="btnWizPrepare" data-i18n="prepareBtn">Otomatik Hazırla</button>
       </div>
       <p class="hint ok-text hidden" id="wizCompOk" data-i18n="compOk">✓ rclone ve WinFsp hazır — sınırsız dosya boyutu destekleniyor.</p>
@@ -204,7 +204,7 @@
     </div>
 
     <div class="alert hidden" id="alertComp">
-      <span data-i18n="compAlert"><b>Tam Mod Bileşenleri (rclone + WinFsp):</b> 50 MB dosya sınırını kaldırmak için tek tıkla kurabilirsiniz.</span>
+      <span data-i18n-html="compAlert"><b>Tam Mod Bileşenleri (rclone + WinFsp):</b> 50 MB dosya sınırını kaldırmak için tek tıkla kurabilirsiniz.</span>
       <button class="primary" id="btnPrepare" data-i18n="prepareBtn">Otomatik Hazırla</button>
     </div>
 
@@ -256,6 +256,7 @@
           <button class="secondary" id="btnPickCache" data-i18n="pickFolder">Klasör Seç</button>
         </div>
       </label>
+      <p class="hint"><span data-i18n="versionLbl">Sürüm</span>: <b id="settingsVer">v1.0.9</b></p>
       <div class="actions">
         <button class="primary" id="btnAyarKaydet" data-i18n="save">Kaydet</button>
         <button class="secondary" id="btnClearCache" data-i18n="clearCache">Önbelleği Temizle</button>

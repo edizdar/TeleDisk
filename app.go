@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	AppVersion       = "1.0.8"
+	AppVersion       = "1.0.9"
 	GitHubReleaseAPI = "https://api.github.com/repos/edizdar/TeleDisk/releases/latest"
 )
 
@@ -219,6 +219,7 @@ func (a *App) QuitFromTray() {
 }
 
 func (a *App) shutdown(_ context.Context) {
+	a.CancelDirectUpload()
 	a.stopTray()
 	_ = a.mounter.Unmount()
 	if a.srv != nil {

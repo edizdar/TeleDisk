@@ -13,7 +13,7 @@ func (a *App) startTray() {
 			systray.SetIcon(trayIcon)
 		}
 		systray.SetTitle("TeleDisk")
-		systray.SetTooltip("TeleDisk — Şifreli Telegram Sanal Diski")
+		systray.SetTooltip("TeleDisk v" + AppVersion + " — Şifreli Telegram Sanal Diski")
 
 		mShow := systray.AddMenuItem("TeleDisk'i Aç", "Pencereyi göster")
 		mDrive := systray.AddMenuItem("Sürücüyü Gezgin'de Aç", "Bağlı sanal diski aç")

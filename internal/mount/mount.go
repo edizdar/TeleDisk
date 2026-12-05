@@ -242,7 +242,9 @@ func (m *Mounter) mountRclone(letter string, port int, token string, cacheSizeGB
 	if cacheSizeGB < 1 {
 		cacheSizeGB = 10
 	}
-	emptyConf := filepath.Join(m.cacheDir, "rclone-empty.conf")
+	cacheDir := m.CacheDir()
+	_ = os.MkdirAll(cacheDir, 0o755)
+	emptyConf := filepath.Join(cacheDir, "rclone-empty.conf")
 	if _, err := os.Stat(emptyConf); err != nil {
 		_ = os.WriteFile(emptyConf, nil, 0o600)
 	}
@@ -269,7 +271,7 @@ func (m *Mounter) mountRclone(letter string, port int, token string, cacheSizeGB
 		"--contimeout=30s",
 		"--low-level-retries=20",
 		"--transfers=2",
-		fmt.Sprintf("--cache-dir=%s", m.cacheDir),
+		fmt.Sprintf("--cache-dir=%s", cacheDir),
 		"--volname=TeleDisk",
 		"-o", "FileSystemName=TeleDisk",
 		"--log-level=NOTICE",
@@ -290,13 +292,21 @@ func (m *Mounter) mountRclone(letter string, port int, token string, cacheSizeGB
 	m.cmd = cmd
 	m.mu.Unlock()
 
+	var errMu sync.Mutex
 	var lastErr string
+	getLastErr := func() string {
+		errMu.Lock()
+		defer errMu.Unlock()
+		return lastErr
+	}
 	go func() {
 		sc := bufio.NewScanner(stderr)
 		for sc.Scan() {
 			line := strings.TrimSpace(sc.Text())
 			if line != "" {
+				errMu.Lock()
 				lastErr = line
+				errMu.Unlock()
 				if m.logFn != nil {
 					m.logFn("[rclone] " + line)
 				}
@@ -324,7 +334,7 @@ func (m *Mounter) mountRclone(letter string, port int, token string, cacheSizeGB
 	for i := 0; i < 60; i++ {
 		select {
 		case <-exited:
-			return "", "", fmt.Errorf("rclone diski bağlayamadı: %s", lastErr)
+			return "", "", fmt.Errorf("rclone diski bağlayamadı: %s", getLastErr())
 		default:
 		}
 		if DriveExists(letter) {
@@ -337,7 +347,7 @@ func (m *Mounter) mountRclone(letter string, port int, token string, cacheSizeGB
 		time.Sleep(500 * time.Millisecond)
 	}
 	_ = m.Unmount()
-	return "", "", fmt.Errorf("sürücünün görünmesi zaman aşımına uğradı: %s", lastErr)
+	return "", "", fmt.Errorf("sürücünün görünmesi zaman aşımına uğradı: %s", getLastErr())
 }
 
 func (m *Mounter) mountNetUse(letter string, port int, token string) (string, string, error) {

@@ -37,8 +37,13 @@ body {
   background: linear-gradient(135deg, #0ea5e9, #6366f1);
   display: grid; place-items: center; font-weight: 800; font-size: 16px; color: #fff;
 }
-.brand b { display: block; font-size: 16px; }
+.brand b { display: flex; align-items: center; gap: 6px; font-size: 16px; }
 .brand small { color: var(--muted); font-size: 11px; }
+.ver-badge {
+  font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 999px;
+  background: rgba(56, 189, 248, 0.16); border: 1px solid rgba(56, 189, 248, 0.35);
+  color: var(--accent);
+}
 nav { display: flex; flex-direction: column; gap: 6px; }
 .nav {
   background: transparent; border: none; color: var(--muted); text-align: left;
