@@ -424,6 +424,9 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request, p string) {
 		var err error
 		decStream, err = crypto.NewCTRStreamAt(enc.MasterKey, nd.Enc, start)
 		if err != nil {
+			if s.logFn != nil {
+				s.logFn(fmt.Sprintf("Yükleme hatası (%s): %v", p, err))
+			}
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -504,11 +507,17 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 		var err error
 		encMeta, err = crypto.NewFileEncMeta()
 		if err != nil {
+			if s.logFn != nil {
+				s.logFn(fmt.Sprintf("Yükleme hatası (%s): %v", p, err))
+			}
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 		encStream, err = crypto.NewCTRStreamAt(encState.MasterKey, encMeta, 0)
 		if err != nil {
+			if s.logFn != nil {
+				s.logFn(fmt.Sprintf("Yükleme hatası (%s): %v", p, err))
+			}
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -537,11 +546,17 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 		})
 		s.untrack(tUp)
 		if err != nil {
+			if s.logFn != nil {
+				s.logFn(fmt.Sprintf("Yükleme hatası (%s): %v", p, err))
+			}
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 		oldParts, err := s.index.PutFile(p, sz, []index.Part{{MsgID: msgID, Size: sz}}, encMeta)
 		if err != nil {
+			if s.logFn != nil {
+				s.logFn(fmt.Sprintf("Yükleme hatası (%s): %v", p, err))
+			}
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -571,6 +586,9 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 		if curFile != nil {
 			_ = curFile.Close()
 		}
+		if err := os.MkdirAll(s.tmpDir, 0o755); err != nil {
+			return err
+		}
 		fn := filepath.Join(s.tmpDir, fmt.Sprintf("%s.%d.part", idHex, len(tempFiles)))
 		f, err := os.Create(fn)
 		if err != nil {
@@ -593,6 +611,9 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 			for off < len(chunk) {
 				if curFile == nil {
 					if err := openNext(); err != nil {
+						if s.logFn != nil {
+							s.logFn(fmt.Sprintf("Yükleme hatası (%s): %v", p, err))
+						}
 						s.untrack(tRecv)
 						cleanup()
 						http.Error(w, err.Error(), http.StatusInternalServerError)

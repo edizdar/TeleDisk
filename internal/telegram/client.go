@@ -122,7 +122,7 @@ func NewClient(apiID int, apiHash string, initialSession []byte, onSaveSession f
 		Device: telegram.DeviceConfig{
 			DeviceModel:   "TeleDisk",
 			SystemVersion: "Windows",
-			AppVersion:    "1.0.9",
+			AppVersion:    "1.0.10",
 		},
 	})
 	return c
@@ -414,19 +414,39 @@ func (c *Client) UploadStream(ctx context.Context, r io.Reader, size int64, disp
 	if len(caption) > 1000 {
 		caption = caption[:1000]
 	}
-	upd, err := c.api.MessagesSendMedia(ctx, &tg.MessagesSendMediaRequest{
-		Peer:     peer,
-		Silent:   true,
-		Message:  caption,
-		RandomID: rand.Int63(),
-		Media: &tg.InputMediaUploadedDocument{
-			File:     inputFile,
-			MimeType: "application/octet-stream",
-			Attributes: []tg.DocumentAttributeClass{
-				&tg.DocumentAttributeFilename{FileName: displayName},
+	var upd tg.UpdatesClass
+	for attempt := 0; attempt < 6; attempt++ {
+		upd, err = c.api.MessagesSendMedia(ctx, &tg.MessagesSendMediaRequest{
+			Peer:     peer,
+			Silent:   true,
+			Message:  caption,
+			RandomID: rand.Int63(),
+			Media: &tg.InputMediaUploadedDocument{
+				File:     inputFile,
+				MimeType: "application/octet-stream",
+				Attributes: []tg.DocumentAttributeClass{
+					&tg.DocumentAttributeFilename{FileName: displayName},
+				},
 			},
-		},
-	})
+		})
+		if err == nil {
+			break
+		}
+		if wait, ok := tgerr.AsFloodWait(err); ok {
+			if c.logFn != nil {
+				c.logFn(fmt.Sprintf("Telegram hız sınırı (FLOOD_WAIT): %v bekleniyor...", wait))
+			}
+			timer := time.NewTimer(wait + time.Second)
+			select {
+			case <-timer.C:
+				continue
+			case <-ctx.Done():
+				timer.Stop()
+				return 0, 0, ctx.Err()
+			}
+		}
+		return 0, 0, err
+	}
 	if err != nil {
 		return 0, 0, err
 	}
@@ -625,6 +645,9 @@ func (c *Client) BackupIndex(ctx context.Context, snap index.Snapshot, tmpDir st
 		data, err = json.Marshal(snap)
 	}
 	if err != nil {
+		return 0, err
+	}
+	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
 		return 0, err
 	}
 	p := filepath.Join(tmpDir, IndexFileName)

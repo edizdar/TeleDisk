@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	AppVersion       = "1.0.9"
+	AppVersion       = "1.0.10"
 	GitHubReleaseAPI = "https://api.github.com/repos/edizdar/TeleDisk/releases/latest"
 )
 
@@ -896,6 +896,19 @@ func (a *App) PickCacheDir() (string, error) {
 }
 
 func (a *App) ClearCache() error {
+	a.mu.Lock()
+	busyDirect := a.directState != nil && a.directState.Active
+	srv := a.srv
+	a.mu.Unlock()
+	if busyDirect || (srv != nil && srv.HasActiveUploads()) {
+		return errors.New("aktif yükleme devam ederken önbellek temizlenemez")
+	}
+
+	mountedLetter, _ := a.mounter.Status()
+	if mountedLetter != "" {
+		_ = a.Unmount()
+	}
+
 	if err := a.mounter.ClearCache(); err != nil {
 		return err
 	}
@@ -905,7 +918,17 @@ func (a *App) ClearCache() error {
 	_ = os.RemoveAll(filepath.Join(a.dataDir, "cache", "vfsMeta"))
 	_ = os.RemoveAll(filepath.Join(a.dataDir, "rclone-cache"))
 	_ = os.RemoveAll(filepath.Join(a.dataDir, "temp"))
+
+	// Geçici klasörleri yeniden oluştur (BackupIndex ve WebDAV için)
+	_ = os.MkdirAll(filepath.Join(a.mounter.CacheDir(), "temp"), 0o755)
+	_ = os.MkdirAll(filepath.Join(a.dataDir, "temp"), 0o755)
+
 	a.log("Yerel önbellek temizlendi.")
+	if mountedLetter != "" {
+		if _, err := a.Mount(mountedLetter); err != nil {
+			a.log("Önbellek temizlendi ancak sürücü yeniden bağlanamadı: " + err.Error())
+		}
+	}
 	return nil
 }
 
