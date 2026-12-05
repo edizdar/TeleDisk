@@ -69,6 +69,11 @@ const I18N = {
     statFiles: 'Dosya', statEnc: 'Şifreli', statDirs: 'Klasör', statBytes: 'Telegram\'da',
     transfersTitle: 'Aktif Transferler',
     noTransfers: 'Aktif transfer yok.',
+    directTitle: 'Doğrudan Yükle (0 MB Yerel Disk Kullanımı)',
+    directHint: 'Büyük dosya veya klasörleri (10 GB+) buradan seçerseniz yerel diskinizden hiç yer kaplamadan doğrudan Telegram\'a akışla yüklenir. Tarayıcıdan T: sürücüsüne indirilen dosyalar ise yüklendikten ~10 saniye sonra önbellekten otomatik silinir.',
+    directFilesBtn: 'Dosya Seç ve Yükle',
+    directFolderBtn: 'Klasör Seç ve Yükle',
+    cancelBtn: 'İptal Et',
     encPageSub: 'Dosyalar bilgisayarınızdan çıkmadan önce AES-256-CTR ile şifrelenir; indeks yedeği AES-256-GCM ile korunur.',
     encCheck: 'Yeni yüklenen tüm dosyaları ve indeks yedeğini AES-256 ile şifrele',
     save: 'Kaydet',
@@ -145,6 +150,11 @@ const I18N = {
     statFiles: 'Files', statEnc: 'Encrypted', statDirs: 'Folders', statBytes: 'On Telegram',
     transfersTitle: 'Active Transfers',
     noTransfers: 'No active transfers.',
+    directTitle: 'Direct Upload (0 MB Local Disk Usage)',
+    directHint: 'Upload large files or folders (10 GB+) directly to Telegram without using local cache space. Files saved directly to T: from a browser are auto-purged from cache ~10s after upload finishes.',
+    directFilesBtn: 'Select Files & Upload',
+    directFolderBtn: 'Select Folder & Upload',
+    cancelBtn: 'Cancel',
     encPageSub: 'Files are encrypted with AES-256-CTR before leaving your PC; index backups use AES-256-GCM.',
     encCheck: 'Encrypt all new uploads and index backups with AES-256',
     save: 'Save',
@@ -325,6 +335,19 @@ function render(s) {
   if (document.activeElement !== $('optCache')) $('optCache').value = s.cacheSizeGB || 10;
   if (document.activeElement !== $('optCacheDir')) $('optCacheDir').value = s.cacheDir || '';
 
+  const du = s.directUpload;
+  const duActive = !!(du && du.active);
+  $('btnDirectFiles').disabled = duActive;
+  $('btnDirectFolder').disabled = duActive;
+  $('btnDirectCancel').classList.toggle('hidden', !duActive);
+  $('directBox').classList.toggle('hidden', !duActive);
+  if (duActive) {
+    const pct = du.currentTotal ? Math.min(100, (du.currentDone / du.currentTotal) * 100) : 0;
+    $('directLabel').textContent = `${du.doneFiles}/${du.totalFiles} — ${du.currentFile || ''}`;
+    $('directBytes').textContent = du.currentTotal ? `${fmtBytes(du.currentDone)} / ${fmtBytes(du.currentTotal)}` : '';
+    $('directBar').style.width = pct.toFixed(1) + '%';
+  }
+
   const act = $('activityList');
   const list = s.activity || [];
   if (!list.length) {
@@ -461,6 +484,13 @@ $('btnBagla').onclick = async () => {
   const l = await run($('btnBagla'), () => goApp().Mount($('selLetter').value));
   if (l) toast(`${l}: bağlandı!`);
 };
+$('btnDirectFiles').onclick = async () => {
+  await run($('btnDirectFiles'), () => goApp().UploadFiles(''));
+};
+$('btnDirectFolder').onclick = async () => {
+  await run($('btnDirectFolder'), () => goApp().UploadFolder(''));
+};
+$('btnDirectCancel').onclick = () => goApp().CancelDirectUpload();
 $('btnSurucuAc').onclick = () => goApp().OpenDrive();
 $('btnAyir').onclick = () => run($('btnAyir'), () => goApp().Unmount());
 

@@ -211,6 +211,20 @@
     <p class="hint" data-i18n="closeNote">Not: TeleDisk kapatıldığında sanal disk bilgisayarınızda görünmez; diske erişmek için uygulamanın açık olması gerekir (Ayarlar'dan Windows ile otomatik başlatmayı açabilirsiniz).</p>
 
     <div class="card">
+      <h2 data-i18n="directTitle">Doğrudan Yükle (0 MB Yerel Disk Kullanımı)</h2>
+      <p class="hint" data-i18n="directHint">Büyük dosya veya klasörleri (10 GB+) buradan seçerseniz yerel diskinizden hiç yer kaplamadan doğrudan Telegram'a akışla yüklenir. Tarayıcıdan T: sürücüsüne indirilen dosyalar ise yüklendikten ~10 saniye sonra önbellekten otomatik silinir.</p>
+      <div class="actions">
+        <button class="primary" id="btnDirectFiles" data-i18n="directFilesBtn">Dosya Seç ve Yükle</button>
+        <button class="secondary" id="btnDirectFolder" data-i18n="directFolderBtn">Klasör Seç ve Yükle</button>
+        <button class="danger hidden" id="btnDirectCancel" data-i18n="cancelBtn">İptal Et</button>
+      </div>
+      <div id="directBox" class="hidden" style="margin-top:12px">
+        <div class="activity-row"><span id="directLabel"></span><span id="directBytes"></span></div>
+        <div class="bar"><i id="directBar" style="width:0%"></i></div>
+      </div>
+    </div>
+
+    <div class="card">
       <h2 data-i18n="transfersTitle">Aktif Transferler</h2>
       <div id="activityList"><p class="empty" data-i18n="noTransfers">Aktif transfer yok.</p></div>
     </div>

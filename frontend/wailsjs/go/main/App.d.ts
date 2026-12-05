@@ -4,6 +4,8 @@ import {main} from '../models';
 
 export function BackupNow():Promise<void>;
 
+export function CancelDirectUpload():Promise<void>;
+
 export function CancelQR():Promise<void>;
 
 export function CheckPassword(arg1:string):Promise<void>;
@@ -47,3 +49,7 @@ export function SignIn(arg1:string):Promise<boolean>;
 export function StartQR():Promise<void>;
 
 export function Unmount():Promise<void>;
+
+export function UploadFiles(arg1:string):Promise<void>;
+
+export function UploadFolder(arg1:string):Promise<void>;

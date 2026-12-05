@@ -19,3 +19,7 @@ func FreeLetters(skip string) []string {
 	}
 	return free
 }
+
+func BestCacheDir(fallback string) string {
+	return fallback
+}

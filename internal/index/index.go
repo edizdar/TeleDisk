@@ -243,6 +243,19 @@ func (s *Store) mkdirAllLocked(p string) (*Node, error) {
 	return nd, nil
 }
 
+func (s *Store) MkdirAll(p string) error {
+	s.mu.Lock()
+	_, err := s.mkdirAllLocked(p)
+	if err == nil {
+		s.rev++
+	}
+	s.mu.Unlock()
+	if err == nil {
+		s.notify()
+	}
+	return err
+}
+
 func (s *Store) Get(p string) *Node {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

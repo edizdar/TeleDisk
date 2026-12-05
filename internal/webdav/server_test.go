@@ -25,8 +25,8 @@ type mockStorage struct {
 	}
 }
 
-func (m *mockStorage) UploadFile(_ context.Context, localPath, displayName, _ string, _ func(int64)) (int, int64, error) {
-	b, err := os.ReadFile(localPath)
+func (m *mockStorage) UploadStream(_ context.Context, r io.Reader, _ int64, displayName, _ string, _ func(int64)) (int, int64, error) {
+	b, err := io.ReadAll(r)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -39,6 +39,14 @@ func (m *mockStorage) UploadFile(_ context.Context, localPath, displayName, _ st
 		data []byte
 	}{name: displayName, data: b}
 	return id, int64(len(b)), nil
+}
+
+func (m *mockStorage) UploadFile(ctx context.Context, localPath, displayName, caption string, onProgress func(int64)) (int, int64, error) {
+	b, err := os.ReadFile(localPath)
+	if err != nil {
+		return 0, 0, err
+	}
+	return m.UploadStream(ctx, bytes.NewReader(b), int64(len(b)), displayName, caption, onProgress)
 }
 
 func (m *mockStorage) ReadRange(_ context.Context, msgID int, start, end int64, dst io.Writer) error {

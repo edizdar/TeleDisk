@@ -6,6 +6,10 @@ export function BackupNow() {
   return window['go']['main']['App']['BackupNow']();
 }
 
+export function CancelDirectUpload() {
+  return window['go']['main']['App']['CancelDirectUpload']();
+}
+
 export function CancelQR() {
   return window['go']['main']['App']['CancelQR']();
 }
@@ -92,4 +96,12 @@ export function StartQR() {
 
 export function Unmount() {
   return window['go']['main']['App']['Unmount']();
+}
+
+export function UploadFiles(arg1) {
+  return window['go']['main']['App']['UploadFiles'](arg1);
+}
+
+export function UploadFolder(arg1) {
+  return window['go']['main']['App']['UploadFolder'](arg1);
 }

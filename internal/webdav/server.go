@@ -30,6 +30,7 @@ const (
 
 type StorageBackend interface {
 	UploadFile(ctx context.Context, localPath, displayName, caption string, onProgress func(done int64)) (msgID int, size int64, err error)
+	UploadStream(ctx context.Context, r io.Reader, size int64, displayName, caption string, onProgress func(done int64)) (msgID int, uploaded int64, err error)
 	ReadRange(ctx context.Context, msgID int, start, end int64, dst io.Writer) error
 	DeleteMessages(ctx context.Context, ids []int) error
 }
@@ -516,6 +517,42 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 	idBytes := make([]byte, 6)
 	_, _ = rand.Read(idBytes)
 	idHex := hex.EncodeToString(idBytes)
+	name := index.BaseOf(p)
+
+	// Fast zero-temp streaming path for known Content-Length <= 1900 MB
+	if r.ContentLength > 0 && r.ContentLength <= PartSize {
+		upLabel := "yükleniyor"
+		partName := name
+		caption := fmt.Sprintf("📁 %s", p)
+		var bodyReader io.Reader = io.LimitReader(r.Body, r.ContentLength)
+		if encMeta != nil {
+			upLabel = "şifreli yükleniyor"
+			partName = fmt.Sprintf("td_%s_p001.enc", idHex)
+			caption = "🔒 TeleDisk AES-256"
+			bodyReader = cipher.StreamReader{S: encStream, R: bodyReader}
+		}
+		tUp := s.track(upLabel, name, r.ContentLength)
+		msgID, sz, err := s.storage.UploadStream(r.Context(), bodyReader, r.ContentLength, partName, caption, func(done int64) {
+			s.updateDone(tUp, done)
+		})
+		s.untrack(tUp)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		oldParts, err := s.index.PutFile(p, sz, []index.Part{{MsgID: msgID, Size: sz}}, encMeta)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		s.deleteOrphans(r.Context(), oldParts)
+		if existing != nil {
+			w.WriteHeader(http.StatusNoContent)
+		} else {
+			w.WriteHeader(http.StatusCreated)
+		}
+		return
+	}
 
 	var tempFiles []string
 	cleanup := func() {
@@ -599,7 +636,6 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 	s.untrack(tRecv)
 	defer cleanup()
 
-	name := index.BaseOf(p)
 	upLabel := "yükleniyor"
 	if encMeta != nil {
 		upLabel = "şifreli yükleniyor"

@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"crypto/cipher"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -29,7 +32,7 @@ import (
 )
 
 const (
-	AppVersion       = "1.0.5"
+	AppVersion       = "1.0.6"
 	GitHubReleaseAPI = "https://api.github.com/repos/edizdar/TeleDisk/releases/latest"
 )
 
@@ -79,6 +82,16 @@ type EncryptionInfo struct {
 	EncryptedFiles int  `json:"encryptedFiles"`
 }
 
+type DirectUploadState struct {
+	Active       bool   `json:"active"`
+	TotalFiles   int    `json:"totalFiles"`
+	DoneFiles    int    `json:"doneFiles"`
+	SkippedFiles int    `json:"skippedFiles"`
+	CurrentFile  string `json:"currentFile"`
+	CurrentDone  int64  `json:"currentDone"`
+	CurrentTotal int64  `json:"currentTotal"`
+}
+
 type AppState struct {
 	Version     string              `json:"version"`
 	Update      *UpdateInfo         `json:"update"`
@@ -100,10 +113,11 @@ type AppState struct {
 	WinFsp      bool                `json:"winfsp"`
 	HasRclone   bool                `json:"hasRclone"`
 	Encryption  EncryptionInfo      `json:"encryption"`
-	Stats       index.Stats         `json:"stats"`
-	Activity    []webdav.Activity   `json:"activity"`
-	Logs        []string            `json:"logs"`
-	DataDir     string              `json:"dataDir"`
+	Stats        index.Stats        `json:"stats"`
+	Activity     []webdav.Activity  `json:"activity"`
+	DirectUpload *DirectUploadState `json:"directUpload"`
+	Logs         []string           `json:"logs"`
+	DataDir      string             `json:"dataDir"`
 }
 
 type App struct {
@@ -127,10 +141,12 @@ type App struct {
 	qrCancel context.CancelFunc
 	logs     []string
 
-	backupTimer *time.Timer
-	backingUp   bool
-	quitting    bool
-	updateInfo  *UpdateInfo
+	backupTimer  *time.Timer
+	backingUp    bool
+	quitting     bool
+	updateInfo   *UpdateInfo
+	directCancel context.CancelFunc
+	directState  *DirectUploadState
 }
 
 func NewApp() *App {
@@ -153,7 +169,7 @@ func NewApp() *App {
 	})
 	cacheDir := a.cfg.CacheDir
 	if cacheDir == "" {
-		cacheDir = filepath.Join(dataDir, "rclone-cache")
+		cacheDir = mount.BestCacheDir(filepath.Join(dataDir, "rclone-cache"))
 	}
 	a.mounter = mount.NewMounter(
 		filepath.Join(dataDir, "bin"),
@@ -360,10 +376,11 @@ func (a *App) GetState() AppState {
 			HasKey:         len(a.masterKey) == 32,
 			EncryptedFiles: st.Encrypted,
 		},
-		Stats:    st,
-		Activity: acts,
-		Logs:     append([]string(nil), a.logs...),
-		DataDir:  a.dataDir,
+		Stats:        st,
+		Activity:     acts,
+		DirectUpload: a.copyDirectStateLocked(),
+		Logs:         append([]string(nil), a.logs...),
+		DataDir:      a.dataDir,
 	}
 }
 
@@ -700,7 +717,7 @@ func (a *App) startServer() error {
 	srv := webdav.NewServer(
 		a.idx,
 		a.tg,
-		filepath.Join(a.dataDir, "temp"),
+		filepath.Join(a.mounter.CacheDir(), "temp"),
 		a.token,
 		a.log,
 		a.emitState,
@@ -1027,6 +1044,294 @@ func (a *App) Logout() error {
 	a.idx.Reset()
 	a.emitState()
 	return nil
+}
+
+func (a *App) copyDirectStateLocked() *DirectUploadState {
+	if a.directState == nil {
+		return nil
+	}
+	cp := *a.directState
+	return &cp
+}
+
+type directItem struct {
+	srcPath    string
+	remotePath string
+}
+
+func (a *App) UploadFiles(remoteDir string) error {
+	if a.ctx == nil {
+		return errors.New("uygulama hazır değil")
+	}
+	a.mu.Lock()
+	if a.tg == nil {
+		a.mu.Unlock()
+		return errors.New("önce Telegram hesabınıza bağlanın")
+	}
+	if a.directState != nil && a.directState.Active {
+		a.mu.Unlock()
+		return errors.New("zaten devam eden bir doğrudan yükleme var")
+	}
+	a.mu.Unlock()
+
+	files, err := runtime.OpenMultipleFilesDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: "Telegram'a Yüklenecek Dosyaları Seçin / Select Files to Upload",
+	})
+	if err != nil || len(files) == 0 {
+		return err
+	}
+	baseDir := index.Norm(remoteDir)
+	var items []directItem
+	for _, f := range files {
+		rp := index.Norm(baseDir + "/" + filepath.Base(f))
+		items = append(items, directItem{srcPath: f, remotePath: rp})
+	}
+	a.startDirectBatch(items)
+	return nil
+}
+
+func (a *App) UploadFolder(remoteDir string) error {
+	if a.ctx == nil {
+		return errors.New("uygulama hazır değil")
+	}
+	a.mu.Lock()
+	if a.tg == nil {
+		a.mu.Unlock()
+		return errors.New("önce Telegram hesabınıza bağlanın")
+	}
+	if a.directState != nil && a.directState.Active {
+		a.mu.Unlock()
+		return errors.New("zaten devam eden bir doğrudan yükleme var")
+	}
+	a.mu.Unlock()
+
+	dir, err := runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: "Telegram'a Yüklenecek Klasörü Seçin / Select Folder to Upload",
+	})
+	if err != nil || dir == "" {
+		return err
+	}
+	rootName := filepath.Base(dir)
+	baseDir := index.Norm(remoteDir)
+	var items []directItem
+	err = filepath.WalkDir(dir, func(p string, d fs.DirEntry, werr error) error {
+		if werr != nil || d.IsDir() {
+			return nil
+		}
+		rel, rerr := filepath.Rel(dir, p)
+		if rerr != nil {
+			return nil
+		}
+		rp := index.Norm(baseDir + "/" + rootName + "/" + filepath.ToSlash(rel))
+		items = append(items, directItem{srcPath: p, remotePath: rp})
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if len(items) == 0 {
+		return errors.New("seçilen klasörde yüklenecek dosya bulunamadı")
+	}
+	a.startDirectBatch(items)
+	return nil
+}
+
+func (a *App) CancelDirectUpload() {
+	a.mu.Lock()
+	cancel := a.directCancel
+	a.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (a *App) startDirectBatch(items []directItem) {
+	ctx, cancel := context.WithCancel(context.Background())
+	a.mu.Lock()
+	a.directCancel = cancel
+	a.directState = &DirectUploadState{
+		Active:     true,
+		TotalFiles: len(items),
+	}
+	a.mu.Unlock()
+	a.log(fmt.Sprintf("Doğrudan yükleme başlatıldı: %d dosya (0 MB yerel önbellek).", len(items)))
+
+	go func() {
+		defer func() {
+			a.mu.Lock()
+			a.directCancel = nil
+			if a.directState != nil {
+				a.directState.Active = false
+			}
+			a.mu.Unlock()
+			a.emitState()
+		}()
+
+		uploadedCount := 0
+		skippedCount := 0
+		for _, it := range items {
+			if ctx.Err() != nil {
+				a.log("Doğrudan yükleme kullanıcı tarafından iptal edildi.")
+				return
+			}
+			st, err := os.Stat(it.srcPath)
+			if err != nil {
+				a.log(fmt.Sprintf("Dosya okunamadı (%s): %v", it.srcPath, err))
+				continue
+			}
+			a.mu.Lock()
+			a.directState.CurrentFile = filepath.Base(it.srcPath)
+			a.directState.CurrentDone = 0
+			a.directState.CurrentTotal = st.Size()
+			a.mu.Unlock()
+			a.emitState()
+
+			lastEmit := time.Now()
+			skipped, err := a.streamDirectFile(ctx, it.srcPath, it.remotePath, func(done int64) {
+				if time.Since(lastEmit) > 350*time.Millisecond {
+					lastEmit = time.Now()
+					a.mu.Lock()
+					if a.directState != nil {
+						a.directState.CurrentDone = done
+					}
+					a.mu.Unlock()
+					a.emitState()
+				}
+			})
+			if err != nil {
+				if errors.Is(err, context.Canceled) {
+					a.log("Doğrudan yükleme iptal edildi.")
+					return
+				}
+				a.log(fmt.Sprintf("Doğrudan yükleme hatası (%s): %v", it.remotePath, err))
+				continue
+			}
+			a.mu.Lock()
+			a.directState.DoneFiles++
+			a.directState.CurrentDone = st.Size()
+			if skipped {
+				skippedCount++
+				a.directState.SkippedFiles = skippedCount
+			} else {
+				uploadedCount++
+			}
+			a.mu.Unlock()
+			a.emitState()
+		}
+		a.log(fmt.Sprintf("Doğrudan yükleme tamamlandı: %d yüklendi, %d zaten mevcut (atlandı).", uploadedCount, skippedCount))
+	}()
+}
+
+func (a *App) streamDirectFile(ctx context.Context, srcPath, remotePath string, onProgress func(done int64)) (bool, error) {
+	st, err := os.Stat(srcPath)
+	if err != nil {
+		return false, err
+	}
+	size := st.Size()
+	if ex := a.idx.Get(remotePath); ex != nil && ex.Type == "file" && ex.Size == size {
+		return true, nil
+	}
+	if err := a.idx.MkdirAll(index.ParentOf(remotePath)); err != nil {
+		return false, err
+	}
+	if size == 0 {
+		_, err := a.idx.PutFile(remotePath, 0, nil, nil)
+		return false, err
+	}
+
+	f, err := os.Open(srcPath)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+
+	a.mu.Lock()
+	encEnabled := a.cfg.EncEnabled && len(a.masterKey) == 32
+	mk := a.masterKey
+	tgClient := a.tg
+	a.mu.Unlock()
+
+	var encMeta *crypto.FileEncMeta
+	if encEnabled {
+		encMeta, err = crypto.NewFileEncMeta()
+		if err != nil {
+			return false, err
+		}
+	}
+
+	idBytes := make([]byte, 6)
+	_, _ = rand.Read(idBytes)
+	idHex := hex.EncodeToString(idBytes)
+	baseName := index.BaseOf(remotePath)
+
+	numParts := int((size + webdav.PartSize - 1) / webdav.PartSize)
+	var parts []index.Part
+	var sent int64
+
+	for i := 0; i < numParts; i++ {
+		off := int64(i) * webdav.PartSize
+		partLen := size - off
+		if partLen > webdav.PartSize {
+			partLen = webdav.PartSize
+		}
+		var reader io.Reader = io.NewSectionReader(f, off, partLen)
+		var partName, caption string
+		if encMeta != nil {
+			stream, serr := crypto.NewCTRStreamAt(mk, encMeta, off)
+			if serr != nil {
+				return false, serr
+			}
+			reader = cipher.StreamReader{S: stream, R: reader}
+			partName = fmt.Sprintf("td_%s_p%03d.enc", idHex, i+1)
+			caption = "🔒 TeleDisk AES-256"
+			if numParts > 1 {
+				caption = fmt.Sprintf("🔒 TeleDisk AES-256 (%d/%d)", i+1, numParts)
+			}
+		} else {
+			partName = baseName
+			if numParts > 1 {
+				partName = fmt.Sprintf("%s.part%03d", baseName, i+1)
+			}
+			caption = fmt.Sprintf("📁 %s", remotePath)
+		}
+
+		baseSent := sent
+		msgID, sz, uerr := tgClient.UploadStream(ctx, reader, partLen, partName, caption, func(done int64) {
+			if onProgress != nil {
+				onProgress(baseSent + done)
+			}
+		})
+		if uerr != nil {
+			if len(parts) > 0 {
+				var rollback []int
+				for _, pt := range parts {
+					rollback = append(rollback, pt.MsgID)
+				}
+				_ = tgClient.DeleteMessages(context.Background(), rollback)
+			}
+			return false, uerr
+		}
+		sent += sz
+		parts = append(parts, index.Part{MsgID: msgID, Size: sz})
+	}
+
+	oldParts, err := a.idx.PutFile(remotePath, size, parts, encMeta)
+	if err != nil {
+		return false, err
+	}
+	if len(oldParts) > 0 {
+		used := a.idx.UsedMsgIDs()
+		var delIDs []int
+		for _, pt := range oldParts {
+			if _, ok := used[pt.MsgID]; !ok {
+				delIDs = append(delIDs, pt.MsgID)
+			}
+		}
+		if len(delIDs) > 0 {
+			_ = tgClient.DeleteMessages(context.Background(), delIDs)
+		}
+	}
+	return false, nil
 }
 
 func normalizePhone(p string) string {

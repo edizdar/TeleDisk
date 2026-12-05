@@ -394,22 +394,12 @@ func (p progressAdapter) Chunk(_ context.Context, state uploader.ProgressState) 
 	return nil
 }
 
-func (c *Client) UploadFile(ctx context.Context, localPath, displayName, caption string, onProgress func(done int64)) (int, int64, error) {
-	st, err := os.Stat(localPath)
-	if err != nil {
-		return 0, 0, err
-	}
+func (c *Client) UploadStream(ctx context.Context, r io.Reader, size int64, displayName, caption string, onProgress func(done int64)) (int, int64, error) {
 	u := uploader.NewUploader(c.api).WithPartSize(512 * 1024).WithThreads(4)
 	if onProgress != nil {
 		u = u.WithProgress(progressAdapter{fn: onProgress})
 	}
-	f, err := os.Open(localPath)
-	if err != nil {
-		return 0, 0, err
-	}
-	defer f.Close()
-
-	inputFile, err := u.Upload(ctx, uploader.NewUpload(displayName, f, st.Size()))
+	inputFile, err := u.Upload(ctx, uploader.NewUpload(displayName, r, size))
 	if err != nil {
 		return 0, 0, err
 	}
@@ -444,7 +434,20 @@ func (c *Client) UploadFile(ctx context.Context, localPath, displayName, caption
 	if msgID == 0 {
 		return 0, 0, errors.New("yüklenen mesaj kimliği alınamadı")
 	}
-	return msgID, st.Size(), nil
+	return msgID, size, nil
+}
+
+func (c *Client) UploadFile(ctx context.Context, localPath, displayName, caption string, onProgress func(done int64)) (int, int64, error) {
+	st, err := os.Stat(localPath)
+	if err != nil {
+		return 0, 0, err
+	}
+	f, err := os.Open(localPath)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer f.Close()
+	return c.UploadStream(ctx, f, st.Size(), displayName, caption, onProgress)
 }
 
 func extractSentMsgID(upd tg.UpdatesClass) int {

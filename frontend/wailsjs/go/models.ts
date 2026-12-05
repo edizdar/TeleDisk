@@ -23,6 +23,30 @@ export namespace index {
 
 export namespace main {
 	
+	export class DirectUploadState {
+	    active: boolean;
+	    totalFiles: number;
+	    doneFiles: number;
+	    skippedFiles: number;
+	    currentFile: string;
+	    currentDone: number;
+	    currentTotal: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new DirectUploadState(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.active = source["active"];
+	        this.totalFiles = source["totalFiles"];
+	        this.doneFiles = source["doneFiles"];
+	        this.skippedFiles = source["skippedFiles"];
+	        this.currentFile = source["currentFile"];
+	        this.currentDone = source["currentDone"];
+	        this.currentTotal = source["currentTotal"];
+	    }
+	}
 	export class EncryptionInfo {
 	    enabled: boolean;
 	    hasKey: boolean;
@@ -108,6 +132,7 @@ export namespace main {
 	    encryption: EncryptionInfo;
 	    stats: index.Stats;
 	    activity: webdav.Activity[];
+	    directUpload?: DirectUploadState;
 	    logs: string[];
 	    dataDir: string;
 	
@@ -139,6 +164,7 @@ export namespace main {
 	        this.encryption = this.convertValues(source["encryption"], EncryptionInfo);
 	        this.stats = this.convertValues(source["stats"], index.Stats);
 	        this.activity = this.convertValues(source["activity"], webdav.Activity);
+	        this.directUpload = this.convertValues(source["directUpload"], DirectUploadState);
 	        this.logs = source["logs"];
 	        this.dataDir = source["dataDir"];
 	    }
@@ -161,6 +187,7 @@ export namespace main {
 		    return a;
 		}
 	}
+	
 	
 	
 	
