@@ -78,6 +78,30 @@ func (m *Mounter) HasRclone() bool {
 	return err == nil
 }
 
+func (m *Mounter) SetCacheDir(dir string) {
+	if dir == "" {
+		return
+	}
+	_ = os.MkdirAll(dir, 0o755)
+	m.mu.Lock()
+	m.cacheDir = dir
+	m.mu.Unlock()
+}
+
+func (m *Mounter) CacheDir() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.cacheDir
+}
+
+func (m *Mounter) ClearCache() error {
+	dir := m.CacheDir()
+	for _, sub := range []string{"vfs", "vfsMeta"} {
+		_ = os.RemoveAll(filepath.Join(dir, sub))
+	}
+	return nil
+}
+
 func (m *Mounter) Status() (letter, mode string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -230,7 +254,8 @@ func (m *Mounter) mountRclone(letter string, port int, token string, cacheSizeGB
 		"--webdav-vendor=other",
 		"--vfs-cache-mode=full",
 		fmt.Sprintf("--vfs-cache-max-size=%dG", cacheSizeGB),
-		"--vfs-cache-max-age=168h",
+		"--vfs-cache-max-age=1m",
+		"--vfs-cache-poll-interval=30s",
 		"--vfs-write-back=3s",
 		"--vfs-read-chunk-size=16M",
 		"--vfs-read-chunk-size-limit=256M",

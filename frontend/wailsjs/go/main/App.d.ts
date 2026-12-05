@@ -8,6 +8,10 @@ export function CancelQR():Promise<void>;
 
 export function CheckPassword(arg1:string):Promise<void>;
 
+export function CheckUpdates():Promise<main.UpdateInfo>;
+
+export function ClearCache():Promise<void>;
+
 export function ConfigureEncryption(arg1:boolean,arg2:string):Promise<void>;
 
 export function FinishWizard():Promise<void>;
@@ -24,13 +28,15 @@ export function OpenDrive():Promise<void>;
 
 export function OpenURL(arg1:string):Promise<void>;
 
+export function PickCacheDir():Promise<string>;
+
 export function PrepareComponents():Promise<void>;
 
 export function QuitFromTray():Promise<void>;
 
 export function SaveAPI(arg1:string,arg2:string):Promise<void>;
 
-export function SaveSettings(arg1:boolean,arg2:boolean,arg3:number):Promise<void>;
+export function SaveSettings(arg1:boolean,arg2:boolean,arg3:number,arg4:string):Promise<void>;
 
 export function SendCode(arg1:string):Promise<boolean>;
 

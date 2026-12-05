@@ -169,6 +169,14 @@ button.danger { background: rgba(239, 68, 68, 0.16); color: #fca5a5; border-colo
 .toast.error { border-color: var(--danger); background: #2b1218; }
 .dev-link { color: var(--accent); text-decoration: none; font-weight: 600; }
 .dev-link:hover { text-decoration: underline; }
+.update-banner {
+  background: rgba(56, 189, 248, 0.14); border: 1px solid var(--accent);
+  border-radius: 10px; padding: 12px 16px; margin-bottom: 16px;
+  display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 13.5px;
+}
+.row-input { display: flex; gap: 8px; align-items: center; margin-top: 5px; }
+.row-input input { margin-top: 0; flex: 1; }
+.row-input button { white-space: nowrap; }
 code {
   background: #0d1529; border: 1px solid var(--border); border-radius: 4px;
   padding: 1px 5px; font-family: Consolas, monospace; font-size: 12px; color: #bae6fd;

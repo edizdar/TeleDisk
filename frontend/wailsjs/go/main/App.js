@@ -14,6 +14,14 @@ export function CheckPassword(arg1) {
   return window['go']['main']['App']['CheckPassword'](arg1);
 }
 
+export function CheckUpdates() {
+  return window['go']['main']['App']['CheckUpdates']();
+}
+
+export function ClearCache() {
+  return window['go']['main']['App']['ClearCache']();
+}
+
 export function ConfigureEncryption(arg1, arg2) {
   return window['go']['main']['App']['ConfigureEncryption'](arg1, arg2);
 }
@@ -46,6 +54,10 @@ export function OpenURL(arg1) {
   return window['go']['main']['App']['OpenURL'](arg1);
 }
 
+export function PickCacheDir() {
+  return window['go']['main']['App']['PickCacheDir']();
+}
+
 export function PrepareComponents() {
   return window['go']['main']['App']['PrepareComponents']();
 }
@@ -58,8 +70,8 @@ export function SaveAPI(arg1, arg2) {
   return window['go']['main']['App']['SaveAPI'](arg1, arg2);
 }
 
-export function SaveSettings(arg1, arg2, arg3) {
-  return window['go']['main']['App']['SaveSettings'](arg1, arg2, arg3);
+export function SaveSettings(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['SaveSettings'](arg1, arg2, arg3, arg4);
 }
 
 export function SendCode(arg1) {

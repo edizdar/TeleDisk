@@ -76,6 +76,11 @@ const I18N = {
     autoStartLbl: 'Bilgisayar açıldığında TeleDisk\'i otomatik başlat',
     closeNote: 'Not: Pencereyi kapattığınızda TeleDisk sistem tepsisine küçülür ve disk bağlı kalır. Tamamen kapatmak için sistem tepsisindeki simgeden Çıkış deyin (kapalıyken disk görünmez).',
     cacheLbl: 'Yerel Önbellek Limiti (GB)',
+    cacheDirLbl: 'Önbellek Klasörü (boş alanı fazla olan disk önerilir)',
+    pickFolder: 'Klasör Seç',
+    clearCache: 'Önbelleği Temizle',
+    checkUpdate: 'Güncellemeleri Denetle',
+    downloadUpdate: 'İndir ↗',
     backupBtn: 'İndeksi Yedekle',
     dataDirBtn: 'Veri Klasörünü Aç',
     logoutBtn: 'Hesaptan Çıkış Yap',
@@ -147,6 +152,11 @@ const I18N = {
     autoStartLbl: 'Start TeleDisk automatically with Windows',
     closeNote: 'Note: Closing the window minimizes TeleDisk to the system tray so your drive stays mounted. To fully exit, right-click the tray icon and choose Quit (the drive is hidden while exited).',
     cacheLbl: 'Local Cache Limit (GB)',
+    cacheDirLbl: 'Cache Folder (pick a drive with plenty of free space)',
+    pickFolder: 'Browse',
+    clearCache: 'Clear Cache',
+    checkUpdate: 'Check for Updates',
+    downloadUpdate: 'Download ↗',
     backupBtn: 'Backup Index Now',
     dataDirBtn: 'Open Data Folder',
     logoutBtn: 'Sign Out',
@@ -218,6 +228,15 @@ function render(s) {
   $('navMenu').classList.toggle('hidden', !showDashboard);
   $('userBox').innerHTML = s.user ? '<b></b>' : '';
   if (s.user) $('userBox').querySelector('b').textContent = s.user.name || s.user.phone;
+
+  const upd = s.update;
+  const hasUpd = !!(upd && upd.available);
+  $('updateBanner').classList.toggle('hidden', !hasUpd);
+  if (hasUpd) {
+    $('updateText').textContent = s.lang === 'en'
+      ? `New version available: ${upd.latest} (current: ${upd.current})`
+      : `Yeni sürüm mevcut: ${upd.latest} (mevcut: ${upd.current})`;
+  }
 
   if (!showDashboard) {
     showView('viewWizard');
@@ -304,6 +323,7 @@ function render(s) {
   if (document.activeElement !== $('optAutoMount')) $('optAutoMount').checked = !!s.autoMount;
   if (document.activeElement !== $('optAutoStart')) $('optAutoStart').checked = !!s.autoStart;
   if (document.activeElement !== $('optCache')) $('optCache').value = s.cacheSizeGB || 10;
+  if (document.activeElement !== $('optCacheDir')) $('optCacheDir').value = s.cacheDir || '';
 
   const act = $('activityList');
   const list = s.activity || [];
@@ -452,8 +472,27 @@ $('btnEncSave').onclick = async () => {
   }
 };
 
+$('btnUpdateDownload').onclick = () => {
+  const url = (state && state.update && state.update.url) || 'https://github.com/edizdar/TeleDisk/releases/latest';
+  goApp().OpenURL(url);
+};
+$('btnPickCache').onclick = async () => {
+  const dir = await run($('btnPickCache'), () => goApp().PickCacheDir());
+  if (dir) $('optCacheDir').value = dir;
+};
+$('btnClearCache').onclick = async () => {
+  const ok = await run($('btnClearCache'), () => goApp().ClearCache());
+  if (ok !== null) toast(state?.lang === 'en' ? 'Cache cleared.' : 'Önbellek temizlendi.');
+};
+$('btnCheckUpdate').onclick = async () => {
+  const info = await run($('btnCheckUpdate'), () => goApp().CheckUpdates());
+  if (info) {
+    if (info.available) toast(state?.lang === 'en' ? `New version: ${info.latest}` : `Yeni sürüm mevcut: ${info.latest}`);
+    else toast(state?.lang === 'en' ? `You are up to date (${info.current}).` : `Güncel sürümü kullanıyorsunuz (${info.current}).`);
+  }
+};
 $('btnAyarKaydet').onclick = async () => {
-  const ok = await run($('btnAyarKaydet'), () => goApp().SaveSettings($('optAutoMount').checked, $('optAutoStart').checked, Number($('optCache').value)));
+  const ok = await run($('btnAyarKaydet'), () => goApp().SaveSettings($('optAutoMount').checked, $('optAutoStart').checked, Number($('optCache').value), $('optCacheDir').value));
   if (ok !== null) toast('Kaydedildi / Saved.');
 };
 

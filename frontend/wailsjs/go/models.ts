@@ -67,7 +67,27 @@ export namespace main {
 	        this.expires = source["expires"];
 	    }
 	}
+	export class UpdateInfo {
+	    available: boolean;
+	    current: string;
+	    latest: string;
+	    url: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new UpdateInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.available = source["available"];
+	        this.current = source["current"];
+	        this.latest = source["latest"];
+	        this.url = source["url"];
+	    }
+	}
 	export class AppState {
+	    version: string;
+	    update?: UpdateInfo;
 	    status: string;
 	    wizardDone: boolean;
 	    lang: string;
@@ -78,6 +98,7 @@ export namespace main {
 	    channel: string;
 	    mounted?: MountedInfo;
 	    letter: string;
+	    cacheDir: string;
 	    cacheSizeGB: number;
 	    autoMount: boolean;
 	    autoStart: boolean;
@@ -96,6 +117,8 @@ export namespace main {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.version = source["version"];
+	        this.update = this.convertValues(source["update"], UpdateInfo);
 	        this.status = source["status"];
 	        this.wizardDone = source["wizardDone"];
 	        this.lang = source["lang"];
@@ -106,6 +129,7 @@ export namespace main {
 	        this.channel = source["channel"];
 	        this.mounted = this.convertValues(source["mounted"], MountedInfo);
 	        this.letter = source["letter"];
+	        this.cacheDir = source["cacheDir"];
 	        this.cacheSizeGB = source["cacheSizeGB"];
 	        this.autoMount = source["autoMount"];
 	        this.autoStart = source["autoStart"];
@@ -137,6 +161,7 @@ export namespace main {
 		    return a;
 		}
 	}
+	
 	
 	
 

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,6 +28,18 @@ import (
 	"teledisk/internal/webdav"
 )
 
+const (
+	AppVersion       = "1.0.5"
+	GitHubReleaseAPI = "https://api.github.com/repos/edizdar/TeleDisk/releases/latest"
+)
+
+type UpdateInfo struct {
+	Available bool   `json:"available"`
+	Current   string `json:"current"`
+	Latest    string `json:"latest"`
+	URL       string `json:"url"`
+}
+
 type Config struct {
 	APIID            int                  `json:"apiId,omitempty"`
 	APIHashEnc       string               `json:"apiHashEnc,omitempty"`
@@ -38,6 +51,7 @@ type Config struct {
 	Channel          *telegram.ChannelRef `json:"channel,omitempty"`
 	LastBackupMsgID  int                  `json:"lastBackupMsgId,omitempty"`
 	Letter           string               `json:"letter,omitempty"`
+	CacheDir         string               `json:"cacheDir,omitempty"`
 	CacheSizeGB      int                  `json:"cacheSizeGB,omitempty"`
 	AutoMount        bool                 `json:"autoMount"`
 	WizardDone       bool                 `json:"wizardDone"`
@@ -66,6 +80,8 @@ type EncryptionInfo struct {
 }
 
 type AppState struct {
+	Version     string              `json:"version"`
+	Update      *UpdateInfo         `json:"update"`
 	Status      string              `json:"status"`
 	WizardDone  bool                `json:"wizardDone"`
 	Lang        string              `json:"lang"`
@@ -76,6 +92,7 @@ type AppState struct {
 	Channel     string              `json:"channel"`
 	Mounted     *MountedInfo        `json:"mounted"`
 	Letter      string              `json:"letter"`
+	CacheDir    string              `json:"cacheDir"`
 	CacheSizeGB int                 `json:"cacheSizeGB"`
 	AutoMount   bool                `json:"autoMount"`
 	AutoStart   bool                `json:"autoStart"`
@@ -113,6 +130,7 @@ type App struct {
 	backupTimer *time.Timer
 	backingUp   bool
 	quitting    bool
+	updateInfo  *UpdateInfo
 }
 
 func NewApp() *App {
@@ -133,9 +151,13 @@ func NewApp() *App {
 		a.scheduleBackup()
 		a.emitState()
 	})
+	cacheDir := a.cfg.CacheDir
+	if cacheDir == "" {
+		cacheDir = filepath.Join(dataDir, "rclone-cache")
+	}
 	a.mounter = mount.NewMounter(
 		filepath.Join(dataDir, "bin"),
-		filepath.Join(dataDir, "cache"),
+		cacheDir,
 		a.log,
 		func() {
 			a.mu.Lock()
@@ -153,8 +175,9 @@ func NewApp() *App {
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	a.startTray()
+	go a.resume()
 	go func() {
-		a.resume()
+		_, _ = a.CheckUpdates()
 	}()
 }
 
@@ -313,6 +336,8 @@ func (a *App) GetState() AppState {
 		apiIDStr = strconv.Itoa(a.cfg.APIID)
 	}
 	return AppState{
+		Version:     AppVersion,
+		Update:      a.updateInfo,
 		Status:      a.status,
 		WizardDone:  a.cfg.WizardDone,
 		Lang:        a.cfg.Lang,
@@ -323,6 +348,7 @@ func (a *App) GetState() AppState {
 		Channel:     chTitle,
 		Mounted:     mounted,
 		Letter:      a.cfg.Letter,
+		CacheDir:    a.mounter.CacheDir(),
 		CacheSizeGB: a.cfg.CacheSizeGB,
 		AutoMount:   a.cfg.AutoMount,
 		AutoStart:   autostart.IsEnabled(),
@@ -817,7 +843,7 @@ func (a *App) OpenDataDir() {
 	_ = exec.Command("explorer.exe", a.dataDir).Start()
 }
 
-func (a *App) SaveSettings(autoMount bool, autoStart bool, cacheSizeGB int) error {
+func (a *App) SaveSettings(autoMount bool, autoStart bool, cacheSizeGB int, cacheDir string) error {
 	if cacheSizeGB < 1 {
 		cacheSizeGB = 1
 	}
@@ -827,13 +853,97 @@ func (a *App) SaveSettings(autoMount bool, autoStart bool, cacheSizeGB int) erro
 	if err := autostart.SetEnabled(autoStart); err != nil {
 		return fmt.Errorf("başlangıç ayarı kaydedilemedi: %w", err)
 	}
+	cacheDir = strings.TrimSpace(cacheDir)
 	a.mu.Lock()
 	a.cfg.AutoMount = autoMount
 	a.cfg.CacheSizeGB = cacheSizeGB
+	if cacheDir != "" {
+		a.cfg.CacheDir = cacheDir
+		a.mounter.SetCacheDir(cacheDir)
+	}
 	a.saveConfigLocked()
 	a.mu.Unlock()
 	a.emitState()
 	return nil
+}
+
+func (a *App) PickCacheDir() (string, error) {
+	if a.ctx == nil {
+		return "", nil
+	}
+	return runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
+		Title:            "Önbellek Klasörü Seçin / Select Cache Folder",
+		DefaultDirectory: a.mounter.CacheDir(),
+	})
+}
+
+func (a *App) ClearCache() error {
+	if err := a.mounter.ClearCache(); err != nil {
+		return err
+	}
+	// Eski cache/vfs klasörü kaldıysa onu da temizle
+	_ = os.RemoveAll(filepath.Join(a.dataDir, "cache", "vfs"))
+	_ = os.RemoveAll(filepath.Join(a.dataDir, "cache", "vfsMeta"))
+	a.log("Yerel önbellek temizlendi.")
+	return nil
+}
+
+func (a *App) CheckUpdates() (*UpdateInfo, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, GitHubReleaseAPI, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "TeleDisk/"+AppVersion)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	var rel struct {
+		TagName string `json:"tag_name"`
+		HTMLURL string `json:"html_url"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
+		return nil, err
+	}
+	latest := strings.TrimPrefix(strings.TrimSpace(rel.TagName), "v")
+	info := &UpdateInfo{
+		Available: isNewerVersion(latest, AppVersion),
+		Current:   "v" + AppVersion,
+		Latest:    "v" + latest,
+		URL:       rel.HTMLURL,
+	}
+	a.mu.Lock()
+	a.updateInfo = info
+	a.mu.Unlock()
+	a.emitState()
+	return info, nil
+}
+
+func isNewerVersion(latest, current string) bool {
+	lp := strings.Split(latest, ".")
+	cp := strings.Split(current, ".")
+	for i := 0; i < 3; i++ {
+		var lv, cv int
+		if i < len(lp) {
+			lv, _ = strconv.Atoi(lp[i])
+		}
+		if i < len(cp) {
+			cv, _ = strconv.Atoi(cp[i])
+		}
+		if lv > cv {
+			return true
+		}
+		if lv < cv {
+			return false
+		}
+	}
+	return false
 }
 
 func (a *App) FinishWizard() {
