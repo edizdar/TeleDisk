@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	AppVersion       = "1.0.15"
+	AppVersion       = "1.0.16"
 	GitHubReleaseAPI = "https://api.github.com/repos/edizdar/TeleDisk/releases/latest"
 )
 
@@ -1415,27 +1415,75 @@ func (a *App) startDirectBatch(items []directItem) {
 			a.mu.Unlock()
 			a.emitState()
 
-			lastEmit := time.Now()
-			skipped, err := a.streamDirectFile(ctx, it.srcPath, it.remotePath, func(done int64) {
-				if time.Since(lastEmit) > 350*time.Millisecond {
-					lastEmit = time.Now()
-					a.mu.Lock()
-					if a.directState != nil {
-						a.directState.CurrentDone = done
+			const maxRetries = 30
+			var skipped bool
+			var upErr error
+			backoff := 3 * time.Second
+			for attempt := 0; attempt <= maxRetries; attempt++ {
+				if ctx.Err() != nil {
+					a.log("Doğrudan yükleme kullanıcı tarafından iptal edildi.")
+					if uploadedCount > 0 {
+						go func() { _ = a.BackupNow() }()
 					}
-					a.mu.Unlock()
-					a.emitState()
+					return
 				}
-			})
-			if err != nil {
-				if errors.Is(err, context.Canceled) {
+				lastEmit := time.Now()
+				skipped, upErr = a.streamDirectFile(ctx, it.srcPath, it.remotePath, func(done int64) {
+					if time.Since(lastEmit) > 350*time.Millisecond {
+						lastEmit = time.Now()
+						a.mu.Lock()
+						if a.directState != nil {
+							a.directState.CurrentDone = done
+						}
+						a.mu.Unlock()
+						a.emitState()
+					}
+				})
+				if upErr == nil {
+					break
+				}
+				// Only treat as cancelled when the batch context itself was cancelled by the user
+				if ctx.Err() != nil {
 					a.log("Doğrudan yükleme iptal edildi.")
 					if uploadedCount > 0 {
 						go func() { _ = a.BackupNow() }()
 					}
 					return
 				}
-				a.log(fmt.Sprintf("Doğrudan yükleme hatası (%s): %v", it.remotePath, err))
+				if errors.Is(upErr, os.ErrNotExist) || attempt == maxRetries {
+					break
+				}
+				if attempt == 0 || (attempt+1)%5 == 0 {
+					a.log(fmt.Sprintf("Bağlantı kesildi, %v sonra yeniden deneniyor (%d/%d — %s): %v", backoff, attempt+1, maxRetries, filepath.Base(it.srcPath), upErr))
+				}
+				a.mu.Lock()
+				if a.directState != nil {
+					a.directState.CurrentFile = fmt.Sprintf("%s (yeniden deneniyor %d/%d...)", filepath.Base(it.srcPath), attempt+1, maxRetries)
+					a.directState.CurrentDone = 0
+				}
+				a.mu.Unlock()
+				a.emitState()
+
+				timer := time.NewTimer(backoff)
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					timer.Stop()
+					a.log("Doğrudan yükleme iptal edildi.")
+					if uploadedCount > 0 {
+						go func() { _ = a.BackupNow() }()
+					}
+					return
+				}
+				if backoff < 30*time.Second {
+					backoff += 5 * time.Second
+					if backoff > 30*time.Second {
+						backoff = 30 * time.Second
+					}
+				}
+			}
+			if upErr != nil {
+				a.log(fmt.Sprintf("Doğrudan yükleme hatası (%s): %v", it.remotePath, upErr))
 				continue
 			}
 			a.mu.Lock()

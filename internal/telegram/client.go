@@ -158,7 +158,7 @@ func (c *Client) newRawClient() *telegram.Client {
 		Device: telegram.DeviceConfig{
 			DeviceModel:   "TeleDisk",
 			SystemVersion: "Windows",
-			AppVersion:    "1.0.15",
+			AppVersion:    "1.0.16",
 		},
 	})
 }
@@ -728,9 +728,22 @@ func (c *Client) ReadRange(ctx context.Context, msgID int, start, end int64, dst
 		var chunk []byte
 		var err error
 		for attempt := 0; attempt < 5; attempt++ {
-			doc, derr := c.getDoc(ctx, msgID, attempt > 0)
+			attemptCtx, attemptCancel := context.WithTimeout(ctx, 30*time.Second)
+			doc, derr := c.getDoc(attemptCtx, msgID, attempt > 0)
 			if derr != nil {
-				return derr
+				attemptCancel()
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				err = derr
+				timer := time.NewTimer(time.Duration(attempt+1) * 500 * time.Millisecond)
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					timer.Stop()
+					return ctx.Err()
+				}
+				continue
 			}
 			loc := &tg.InputDocumentFileLocation{
 				ID:            doc.ID,
@@ -739,14 +752,19 @@ func (c *Client) ReadRange(ctx context.Context, msgID int, start, end int64, dst
 			}
 			api, aerr := c.getAPI()
 			if aerr != nil {
+				attemptCancel()
 				return aerr
 			}
-			res, gerr := api.UploadGetFile(ctx, &tg.UploadGetFileRequest{
+			res, gerr := api.UploadGetFile(attemptCtx, &tg.UploadGetFileRequest{
 				Location: loc,
 				Offset:   off,
 				Limit:    ChunkSize,
 			})
+			attemptCancel()
 			if gerr != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				if strings.Contains(gerr.Error(), "FILE_REFERENCE") {
 					continue
 				}
