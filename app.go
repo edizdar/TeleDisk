@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	AppVersion       = "1.0.17"
+	AppVersion       = "1.0.18"
 	GitHubReleaseAPI = "https://api.github.com/repos/edizdar/TeleDisk/releases/latest"
 )
 
@@ -198,9 +198,16 @@ func NewApp() *App {
 }
 
 func (a *App) WebviewDir() string {
-	dir := filepath.Join(a.mounter.CacheDir(), "webview")
+	dir := filepath.Join(a.dataDir, "webview")
 	_ = os.MkdirAll(dir, 0o755)
 	return dir
+}
+
+func (a *App) showMainWindow() {
+	if a.ctx != nil {
+		runtime.WindowUnminimise(a.ctx)
+		runtime.WindowShow(a.ctx)
+	}
 }
 
 func redactFileHint(p string) string {

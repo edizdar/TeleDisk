@@ -32,6 +32,12 @@ func main() {
 		OnStartup:     app.startup,
 		OnBeforeClose: app.beforeClose,
 		OnShutdown:    app.shutdown,
+		SingleInstanceLock: &options.SingleInstanceLock{
+			UniqueId: "teledisk-erol-dizdar-v1",
+			OnSecondInstanceLaunch: func(_ options.SecondInstanceData) {
+				app.showMainWindow()
+			},
+		},
 		Bind: []any{
 			app,
 		},
