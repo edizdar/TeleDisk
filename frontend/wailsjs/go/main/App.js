@@ -109,3 +109,7 @@ export function UploadFiles(arg1) {
 export function UploadFolder(arg1) {
   return window['go']['main']['App']['UploadFolder'](arg1);
 }
+
+export function WebviewDir() {
+  return window['go']['main']['App']['WebviewDir']();
+}

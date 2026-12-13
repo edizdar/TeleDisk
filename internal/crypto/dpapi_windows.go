@@ -54,3 +54,43 @@ func UnprotectString(encoded string) (string, error) {
 	dec := unsafe.Slice(out.Data, out.Size)
 	return string(dec), nil
 }
+
+// ProtectBytes encrypts raw bytes for the current Windows user using DPAPI.
+func ProtectBytes(plain []byte) ([]byte, error) {
+	if len(plain) == 0 {
+		return nil, nil
+	}
+	in := windows.DataBlob{
+		Size: uint32(len(plain)),
+		Data: &plain[0],
+	}
+	var out windows.DataBlob
+	if err := windows.CryptProtectData(&in, nil, nil, 0, nil, 0, &out); err != nil {
+		return nil, err
+	}
+	defer windows.LocalFree(windows.Handle(unsafe.Pointer(out.Data)))
+	enc := unsafe.Slice(out.Data, out.Size)
+	cp := make([]byte, len(enc))
+	copy(cp, enc)
+	return cp, nil
+}
+
+// UnprotectBytes decrypts DPAPI-protected bytes for the current Windows user.
+func UnprotectBytes(raw []byte) ([]byte, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	in := windows.DataBlob{
+		Size: uint32(len(raw)),
+		Data: &raw[0],
+	}
+	var out windows.DataBlob
+	if err := windows.CryptUnprotectData(&in, nil, nil, 0, nil, 0, &out); err != nil {
+		return nil, err
+	}
+	defer windows.LocalFree(windows.Handle(unsafe.Pointer(out.Data)))
+	dec := unsafe.Slice(out.Data, out.Size)
+	cp := make([]byte, len(dec))
+	copy(cp, dec)
+	return cp, nil
+}

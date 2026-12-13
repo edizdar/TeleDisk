@@ -158,7 +158,7 @@ func (c *Client) newRawClient() *telegram.Client {
 		Device: telegram.DeviceConfig{
 			DeviceModel:   "TeleDisk",
 			SystemVersion: "Windows",
-			AppVersion:    "1.0.16",
+			AppVersion:    "1.0.17",
 		},
 	})
 }

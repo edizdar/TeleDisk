@@ -71,6 +71,7 @@ func NewMounter(binDir, cacheDir string, logFn func(string), onUnexpectedExit fu
 	if n := cleanupOrphanedRclone(m.RclonePath()); n > 0 && logFn != nil {
 		logFn(fmt.Sprintf("Önceki oturumdan kalan %d sahipsiz rclone işlemi temizlendi.", n))
 	}
+	cleanupMountTraces("")
 	return m
 }
 
@@ -504,5 +505,6 @@ func (m *Mounter) Unmount() error {
 			_ = c.Run()
 		}
 	}
+	cleanupMountTraces(letter)
 	return nil
 }

@@ -1,6 +1,7 @@
 package index
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -12,6 +13,8 @@ import (
 
 	"teledisk/internal/crypto"
 )
+
+var dpapiIndexMagic = []byte("TDP1")
 
 var (
 	ErrNotFound = errors.New("bulunamadı")
@@ -132,6 +135,13 @@ func (s *Store) Load() bool {
 	if err != nil {
 		return false
 	}
+	if bytes.HasPrefix(raw, dpapiIndexMagic) {
+		dec, derr := crypto.UnprotectBytes(raw[len(dpapiIndexMagic):])
+		if derr != nil {
+			return false
+		}
+		raw = dec
+	}
 	var snap Snapshot
 	if err := json.Unmarshal(raw, &snap); err != nil {
 		return false
@@ -196,8 +206,15 @@ func (s *Store) SaveNow() error {
 	if err != nil {
 		return err
 	}
+	enc, err := crypto.ProtectBytes(data)
+	if err != nil {
+		return err
+	}
+	payload := make([]byte, 0, len(dpapiIndexMagic)+len(enc))
+	payload = append(payload, dpapiIndexMagic...)
+	payload = append(payload, enc...)
 	tmp := s.file + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	if err := os.WriteFile(tmp, payload, 0o600); err != nil {
 		return err
 	}
 	return os.Rename(tmp, s.file)

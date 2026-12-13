@@ -39,6 +39,7 @@ func main() {
 			WebviewIsTransparent: false,
 			WindowIsTranslucent:  false,
 			Theme:                windows.Dark,
+			WebviewUserDataPath:  app.WebviewDir(),
 		},
 	})
 	if err != nil {

@@ -1,8 +1,10 @@
 package index
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -95,5 +97,35 @@ func TestCopySelfAndValidation(t *testing.T) {
 	}
 	if _, err := st.Move("/", "/x", true); !errors.Is(err, ErrPerm) {
 		t.Fatalf("expected ErrPerm moving root, got %v", err)
+	}
+}
+
+func TestEncryptedIndexDiskFormat(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "index.json")
+	st := NewStore(f, nil)
+	if err := st.MkdirAll("/gizli-klasor"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutFile("/gizli-klasor/ozel-belge.pdf", 123, []Part{{MsgID: 9, Size: 123}}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := os.ReadFile(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(raw, dpapiIndexMagic) {
+		t.Fatalf("expected index.json to start with %q", dpapiIndexMagic)
+	}
+	if bytes.Contains(raw, []byte("ozel-belge")) || bytes.Contains(raw, []byte("gizli-klasor")) {
+		t.Fatalf("index.json leaked plaintext file/folder names on disk")
+	}
+
+	reloaded := NewStore(f, nil)
+	if !reloaded.Load() {
+		t.Fatalf("failed to load DPAPI-encrypted index.json")
+	}
+	if nd := reloaded.Get("/gizli-klasor/ozel-belge.pdf"); nd == nil || nd.Size != 123 {
+		t.Fatalf("restored node mismatch: %#v", nd)
 	}
 }

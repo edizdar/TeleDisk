@@ -458,7 +458,7 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request, p, hrefPrefix
 		decStream, err = crypto.NewCTRStreamAt(enc.MasterKey, nd.Enc, start)
 		if err != nil {
 			if s.logFn != nil {
-				s.logFn(fmt.Sprintf("Şifre çözme hatası (%s): %v", p, err))
+				s.logFn(fmt.Sprintf("Şifre çözme hatası (%s): %v", logFileHint(p), err))
 			}
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -506,7 +506,7 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request, p, hrefPrefix
 			pe := min64(end, partEnd) - partStart
 			if err := s.storage.ReadRange(r.Context(), pt.MsgID, ps, pe, dw); err != nil {
 				if s.logFn != nil {
-					s.logFn(fmt.Sprintf("Okuma hatası (%s): %v", nd.Path, err))
+					s.logFn(fmt.Sprintf("Okuma hatası (%s): %v", logFileHint(nd.Path), err))
 				}
 				return
 			}
@@ -541,7 +541,7 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 		encMeta, err = crypto.NewFileEncMeta()
 		if err != nil {
 			if s.logFn != nil {
-				s.logFn(fmt.Sprintf("Şifreleme hatası (%s): %v", p, err))
+				s.logFn(fmt.Sprintf("Şifreleme hatası (%s): %v", logFileHint(p), err))
 			}
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -549,7 +549,7 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 		encStream, err = crypto.NewCTRStreamAt(encState.MasterKey, encMeta, 0)
 		if err != nil {
 			if s.logFn != nil {
-				s.logFn(fmt.Sprintf("Şifreleme hatası (%s): %v", p, err))
+				s.logFn(fmt.Sprintf("Şifreleme hatası (%s): %v", logFileHint(p), err))
 			}
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -566,7 +566,7 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 		oldParts, err := s.index.PutFile(p, 0, nil, nil)
 		if err != nil {
 			if s.logFn != nil {
-				s.logFn(fmt.Sprintf("İndeks yazma hatası (%s): %v", p, err))
+				s.logFn(fmt.Sprintf("İndeks yazma hatası (%s): %v", logFileHint(p), err))
 			}
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -599,7 +599,7 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 		s.untrack(tUp)
 		if err != nil {
 			if s.logFn != nil {
-				s.logFn(fmt.Sprintf("Yükleme hatası (%s): %v", p, err))
+				s.logFn(fmt.Sprintf("Yükleme hatası (%s): %v", logFileHint(p), err))
 			}
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -608,7 +608,7 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 		if err != nil {
 			_ = s.storage.DeleteMessages(context.Background(), []int{msgID})
 			if s.logFn != nil {
-				s.logFn(fmt.Sprintf("İndeks yazma hatası (%s): %v", p, err))
+				s.logFn(fmt.Sprintf("İndeks yazma hatası (%s): %v", logFileHint(p), err))
 			}
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -630,7 +630,7 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 		n, readErr := io.Copy(&memBuf, io.LimitReader(r.Body, memStreamThreshold+1))
 		if readErr != nil {
 			if s.logFn != nil {
-				s.logFn(fmt.Sprintf("Akış okuma hatası (%s): %v", p, readErr))
+				s.logFn(fmt.Sprintf("Akış okuma hatası (%s): %v", logFileHint(p), readErr))
 			}
 			http.Error(w, readErr.Error(), http.StatusInternalServerError)
 			return
@@ -639,7 +639,7 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 			oldParts, err := s.index.PutFile(p, 0, nil, nil)
 			if err != nil {
 				if s.logFn != nil {
-					s.logFn(fmt.Sprintf("İndeks yazma hatası (%s): %v", p, err))
+					s.logFn(fmt.Sprintf("İndeks yazma hatası (%s): %v", logFileHint(p), err))
 				}
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
@@ -670,7 +670,7 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 			s.untrack(tUp)
 			if err != nil {
 				if s.logFn != nil {
-					s.logFn(fmt.Sprintf("Yükleme hatası (%s): %v", p, err))
+					s.logFn(fmt.Sprintf("Yükleme hatası (%s): %v", logFileHint(p), err))
 				}
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
@@ -679,7 +679,7 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 			if err != nil {
 				_ = s.storage.DeleteMessages(context.Background(), []int{msgID})
 				if s.logFn != nil {
-					s.logFn(fmt.Sprintf("İndeks yazma hatası (%s): %v", p, err))
+					s.logFn(fmt.Sprintf("İndeks yazma hatası (%s): %v", logFileHint(p), err))
 				}
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
@@ -788,7 +788,7 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 				if curFile == nil {
 					if err := openPart(); err != nil {
 						if s.logFn != nil {
-							s.logFn(fmt.Sprintf("Yükleme hatası (%s): %v", p, err))
+							s.logFn(fmt.Sprintf("Yükleme hatası (%s): %v", logFileHint(p), err))
 						}
 						rollbackParts()
 						http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -798,7 +798,7 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 				take := int(min64(int64(len(chunk)-off), PartSize-curSize))
 				if _, err := curFile.Write(chunk[off : off+take]); err != nil {
 					if s.logFn != nil {
-						s.logFn(fmt.Sprintf("Geçici yazma hatası (%s): %v", p, err))
+						s.logFn(fmt.Sprintf("Geçici yazma hatası (%s): %v", logFileHint(p), err))
 					}
 					cleanupCur()
 					rollbackParts()
@@ -816,7 +816,7 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 					curSize = 0
 					if err := uploadPartFile(fn, flen); err != nil {
 						if s.logFn != nil {
-							s.logFn(fmt.Sprintf("Yükleme hatası (%s): %v", p, err))
+							s.logFn(fmt.Sprintf("Yükleme hatası (%s): %v", logFileHint(p), err))
 						}
 						rollbackParts()
 						http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -830,7 +830,7 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 		}
 		if readErr != nil {
 			if s.logFn != nil {
-				s.logFn(fmt.Sprintf("Akış okuma hatası (%s): %v", p, readErr))
+				s.logFn(fmt.Sprintf("Akış okuma hatası (%s): %v", logFileHint(p), readErr))
 			}
 			cleanupCur()
 			rollbackParts()
@@ -847,7 +847,7 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 		if flen > 0 {
 			if err := uploadPartFile(fn, flen); err != nil {
 				if s.logFn != nil {
-					s.logFn(fmt.Sprintf("Yükleme hatası (%s): %v", p, err))
+					s.logFn(fmt.Sprintf("Yükleme hatası (%s): %v", logFileHint(p), err))
 				}
 				rollbackParts()
 				http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -865,7 +865,7 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, p string) {
 	if err != nil {
 		rollbackParts()
 		if s.logFn != nil {
-			s.logFn(fmt.Sprintf("İndeks yazma hatası (%s): %v", p, err))
+			s.logFn(fmt.Sprintf("İndeks yazma hatası (%s): %v", logFileHint(p), err))
 		}
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -996,6 +996,14 @@ func writeIdxErr(w http.ResponseWriter, err error) {
 	default:
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
+}
+
+func logFileHint(p string) string {
+	ext := strings.ToLower(filepath.Ext(p))
+	if ext == "" {
+		return "dosya"
+	}
+	return ext
 }
 
 func min64(a, b int64) int64 {

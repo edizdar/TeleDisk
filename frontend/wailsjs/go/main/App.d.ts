@@ -55,3 +55,5 @@ export function Unmount():Promise<void>;
 export function UploadFiles(arg1:string):Promise<void>;
 
 export function UploadFolder(arg1:string):Promise<void>;
+
+export function WebviewDir():Promise<string>;

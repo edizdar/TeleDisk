@@ -103,3 +103,21 @@ func TestIndexSaltExtraction(t *testing.T) {
 		t.Fatalf("expected empty salt for plain JSON, got %q", got)
 	}
 }
+
+func TestDPAPIBytes(t *testing.T) {
+	plain := bytes.Repeat([]byte("TeleDisk-DPAPI-Byte-Test-1234567890!"), 2000)
+	enc, err := ProtectBytes(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(enc, plain) {
+		t.Fatal("DPAPI encrypted bytes must differ from plaintext")
+	}
+	dec, err := UnprotectBytes(enc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(dec, plain) {
+		t.Fatalf("DPAPI byte roundtrip mismatch: len %d vs %d", len(dec), len(plain))
+	}
+}

@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	AppVersion       = "1.0.16"
+	AppVersion       = "1.0.17"
 	GitHubReleaseAPI = "https://api.github.com/repos/edizdar/TeleDisk/releases/latest"
 )
 
@@ -195,6 +195,20 @@ func NewApp() *App {
 		},
 	)
 	return a
+}
+
+func (a *App) WebviewDir() string {
+	dir := filepath.Join(a.mounter.CacheDir(), "webview")
+	_ = os.MkdirAll(dir, 0o755)
+	return dir
+}
+
+func redactFileHint(p string) string {
+	ext := strings.ToLower(filepath.Ext(p))
+	if ext == "" {
+		return "dosya"
+	}
+	return ext
 }
 
 func (a *App) startup(ctx context.Context) {
@@ -1083,7 +1097,20 @@ func (a *App) ClearCache() error {
 	_ = os.MkdirAll(filepath.Join(a.mounter.CacheDir(), "temp"), 0o755)
 	_ = os.MkdirAll(filepath.Join(a.dataDir, "temp"), 0o755)
 
-	a.log("Yerel önbellek temizlendi.")
+	// Eski sürüm WebView2 klasörlerini (%APPDATA%\TeleDisk-v*.exe) ve açık log geçmişini temizle
+	if roaming := filepath.Dir(a.dataDir); roaming != "" {
+		if matches, err := filepath.Glob(filepath.Join(roaming, "TeleDisk-v*.exe")); err == nil {
+			for _, m := range matches {
+				_ = os.RemoveAll(m)
+			}
+		}
+	}
+	a.mu.Lock()
+	a.logs = nil
+	a.mu.Unlock()
+	_ = os.Remove(a.logFile)
+
+	a.log("Yerel önbellek ve günlük izleri temizlendi.")
 	if mountedLetter != "" {
 		for i := 0; i < 10 && mount.DriveExists(mountedLetter); i++ {
 			time.Sleep(200 * time.Millisecond)
@@ -1405,7 +1432,7 @@ func (a *App) startDirectBatch(items []directItem) {
 			}
 			st, err := os.Stat(it.srcPath)
 			if err != nil {
-				a.log(fmt.Sprintf("Dosya okunamadı (%s): %v", it.srcPath, err))
+				a.log(fmt.Sprintf("Dosya okunamadı (%s): %v", redactFileHint(it.srcPath), err))
 				continue
 			}
 			a.mu.Lock()
@@ -1454,7 +1481,7 @@ func (a *App) startDirectBatch(items []directItem) {
 					break
 				}
 				if attempt == 0 || (attempt+1)%5 == 0 {
-					a.log(fmt.Sprintf("Bağlantı kesildi, %v sonra yeniden deneniyor (%d/%d — %s): %v", backoff, attempt+1, maxRetries, filepath.Base(it.srcPath), upErr))
+					a.log(fmt.Sprintf("Bağlantı kesildi, %v sonra yeniden deneniyor (%d/%d — %s): %v", backoff, attempt+1, maxRetries, redactFileHint(it.srcPath), upErr))
 				}
 				a.mu.Lock()
 				if a.directState != nil {
@@ -1483,7 +1510,7 @@ func (a *App) startDirectBatch(items []directItem) {
 				}
 			}
 			if upErr != nil {
-				a.log(fmt.Sprintf("Doğrudan yükleme hatası (%s): %v", it.remotePath, upErr))
+				a.log(fmt.Sprintf("Doğrudan yükleme hatası (%s): %v", redactFileHint(it.remotePath), upErr))
 				continue
 			}
 			a.mu.Lock()

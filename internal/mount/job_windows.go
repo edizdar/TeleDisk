@@ -8,6 +8,14 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
+)
+
+var (
+	modAdvapi32       = windows.NewLazySystemDLL("advapi32.dll")
+	procRegDeleteTree = modAdvapi32.NewProc("RegDeleteTreeW")
+	modShell32        = windows.NewLazySystemDLL("shell32.dll")
+	procSHChangeNotif = modShell32.NewProc("SHChangeNotify")
 )
 
 // jobGuard keeps a Windows Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
@@ -107,4 +115,40 @@ func cleanupOrphanedRclone(expectedExe string) int {
 		_ = windows.CloseHandle(h)
 	}
 	return killed
+}
+
+func deleteRegTree(parent registry.Key, subkey string) {
+	p, err := windows.UTF16PtrFromString(subkey)
+	if err != nil {
+		return
+	}
+	_, _, _ = procRegDeleteTree.Call(uintptr(parent), uintptr(unsafe.Pointer(p)))
+}
+
+// cleanupMountTraces removes stale TeleDisk entries from Explorer\MountPoints2
+// and notifies Explorer when a drive letter has been unmounted.
+func cleanupMountTraces(letter string) {
+	const mp2Path = `Software\Microsoft\Windows\CurrentVersion\Explorer\MountPoints2`
+	k, err := registry.OpenKey(registry.CURRENT_USER, mp2Path, registry.ENUMERATE_SUB_KEYS|registry.SET_VALUE)
+	if err == nil {
+		if names, err := k.ReadSubKeyNames(-1); err == nil {
+			for _, name := range names {
+				low := strings.ToLower(name)
+				isTeleDiskUNC := (strings.HasPrefix(low, "##teledisk-") && strings.HasSuffix(low, "#teledisk")) ||
+					low == "##server#teledisk"
+				isUnmountedLetter := letter != "" && strings.EqualFold(name, letter) && !DriveExists(letter)
+				if isTeleDiskUNC || isUnmountedLetter {
+					deleteRegTree(k, name)
+				}
+			}
+		}
+		_ = k.Close()
+	}
+	if letter != "" {
+		if p, err := windows.UTF16PtrFromString(strings.ToUpper(letter[:1]) + `:\`); err == nil {
+			const shcneDriveRemoved = 0x00000080
+			const shcnfPathW = 0x0005
+			_, _, _ = procSHChangeNotif.Call(shcneDriveRemoved, shcnfPathW, uintptr(unsafe.Pointer(p)), 0)
+		}
+	}
 }
