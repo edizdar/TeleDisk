@@ -79,6 +79,31 @@ TeleDisk üç farklı kullanım senaryosuna göre optimize edilmiştir:
 
 ---
 
+### Yeni Bilgisayara Geçiş / Format Sonrası Kurtarma
+
+Tüm dosyalarınız ve şifreli indeks yedeğiniz (`AES-256-GCM`) yerel diskinizde değil, **Telegram'daki özel `TeleDisk Depo` kanalınızda** tutulur. Yeni bir bilgisayara geçtiğinizde veya Windows'u yeniden kurduğunuzda verileriniz kaybolmaz:
+
+1. Yeni sistemde TeleDisk'i indirip çalıştırın.
+2. **Adım 1–2:** `api_id` / `api_hash` bilgilerinizi ve Telegram hesabınızı yeniden doğrulayın (QR kod veya telefon kodu ile).
+3. **Adım 3:** Şifreleme kullandıysanız **aynı AES-256 ana parolasını** girin.
+4. TeleDisk, `TeleDisk Depo` kanalındaki sabitli en güncel indeks dosyasını otomatik bulup indirir ve tüm klasör/dosya yapınızı geri yükler.
+
+> **Önemli (DPAPI):** `%APPDATA%\TeleDisk\{config.json, index.json}` dosyaları Windows kullanıcı SID'inize bağlı DPAPI anahtarıyla şifrelenir. Bu dosyaları başka bir bilgisayara veya yeni kurulmuş bir Windows'a kopyalayıp yapıştırmak çalışmaz; kurtarma her zaman Telegram hesabınız + AES-256 parolanız üzerinden yapılır.
+
+### Yapılması ve Yapılmaması Gerekenler
+
+**Yapılması Gerekenler:**
+* **AES-256 ana parolanızı** güvenli bir parola yöneticisinde saklayın.
+* Uygulamayı kaldırmadan, sürüm güncellemeden veya bilgisayarı yeniden başlatmadan önce sistem tepsisindeki simgeye sağ tıklayıp **Çıkış** deyin (`T:` sürücüsü ve `rclone` temizce ayrılır).
+* Önbellek (cache) klasörünü **sağlıklı ve hızlı bir SSD/NVMe diske** ayarlayın.
+
+**Yapılmaması Gerekenler:**
+* Telegram'daki **`TeleDisk Depo` özel kanalını veya kanal içindeki sabitli indeks mesajını** asla silmeyin.
+* **AES-256 parolanızı** kaybetmeyin (uçtan uca şifreleme nedeniyle parolasız kurtarma imkânsızdır).
+* TeleDisk çalışırken **`rclone.exe` / `TeleDisk` sürecini zorla sonlandırmayın** (açık `WinFsp` tutamaçları kalabilir).
+* TeleDisk kullanırken **`WinFsp`** veya **Microsoft Edge WebView2** bileşenlerini sistemden kaldırmayın.
+* Önbellek dizinini arızalı, çok yavaş veya çıkarılabilir bir diske yönlendirmeyin.
+
 ### Kaynak Koddan Derleme
 ```powershell
 git clone https://github.com/edizdar/TeleDisk.git
@@ -141,6 +166,31 @@ TeleDisk supports three workflows depending on your disk space and transfer size
 > **Tip:** After changing *Settings → Write / Cache Mode*, click **Unmount → Mount Drive** to apply the new mode.
 
 ---
+
+### Moving to a New PC / Post-Reinstall Recovery
+
+Your files and encrypted directory index backup (`AES-256-GCM`) live in your **private `TeleDisk Depo` Telegram channel**, not only on your local drive. Reinstalling Windows or moving to a new PC does not lose your data:
+
+1. Download and run TeleDisk on the new system.
+2. **Steps 1–2:** Re-enter your `api_id` / `api_hash` and sign in to your Telegram account (QR code or phone code).
+3. **Step 3:** If encryption was enabled, enter the **exact same AES-256 master passphrase**.
+4. TeleDisk automatically fetches the pinned latest index from your `TeleDisk Depo` channel and restores your entire folder and file structure.
+
+> **Important (DPAPI):** Local `%APPDATA%\TeleDisk\{config.json, index.json}` files are encrypted with Windows DPAPI tied to the local Windows user SID. Copying them to a different PC or a fresh Windows install will not work — always recover via your Telegram account + AES-256 passphrase.
+
+### Do's and Don'ts
+
+**Do:**
+* Store your **AES-256 master passphrase** safely in a password manager.
+* Always quit via the system tray (**Quit**) before updating, uninstalling, or rebooting so `T:` and `rclone` unmount cleanly.
+* Keep the cache directory on a **healthy, fast SSD/NVMe drive**.
+
+**Don't:**
+* Never delete the **`TeleDisk Depo` private channel** or its pinned index message on Telegram.
+* Never lose your **AES-256 passphrase** (end-to-end encryption cannot be recovered without it).
+* Do not force-kill **`rclone.exe` / `TeleDisk`** while `T:` is mounted (may leave stale `WinFsp` handles).
+* Do not uninstall **`WinFsp`** or **Microsoft Edge WebView2** while using TeleDisk.
+* Do not point the cache directory to a failing, slow, or removable disk.
 
 ### Build from Source
 ```powershell
