@@ -9,7 +9,7 @@
 [![Wails](https://img.shields.io/badge/Wails-v2-DF0000)](https://wails.io/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows)](https://github.com/edizdar/TeleDisk/releases)
 
-**[🇹🇷 Türkçe](#-türkçe)** | **[🇬🇧 English](#-english)**
+**[🇹🇷 Türkçe](#-türkçe)** | **[🇬🇧 English](#-english)** | **[📚 Wiki](https://github.com/edizdar/TeleDisk/wiki)** | **[📦 Releases](https://github.com/edizdar/TeleDisk/releases)**
 
 ---
 
